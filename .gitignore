@@ -1,0 +1,11 @@
+/target/
+/data_local/
+.env
+*.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.tar.gz
+*.log
+.DS_Store
+Thumbs.db
