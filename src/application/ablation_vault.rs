@@ -106,11 +106,11 @@ impl AblationVaultHub {
     }
     pub fn observe_event_ts(&mut self, ts_ns: i64) {
         if self.run_id.is_none() && ts_ns > 0 {
-            self.run_id = Some(format!("v4_run_{ts_ns}"));
+            self.run_id = Some(format!("v5_run_{ts_ns}"));
         }
     }
     fn run_id_str(&self) -> &str {
-        self.run_id.as_deref().unwrap_or("v4_run_0")
+        self.run_id.as_deref().unwrap_or("v5_run_0")
     }
     pub(super) fn vmut(&mut self, i: usize) -> Res<&mut ArmVault> {
         self.arm_vaults.get_mut(i).ok_or(BAD_IDX)
@@ -166,7 +166,16 @@ impl AblationVaultHub {
         Ok(())
     }
     pub fn on_book_l2(&mut self, si: usize, bid: (i64, i64), ask: (i64, i64)) {
-        self.market_1m.on_book_l2(si, bid, ask);
+        self.on_book_l2_with_l5(si, bid, ask, (0, 0));
+    }
+    pub fn on_book_l2_with_l5(
+        &mut self,
+        si: usize,
+        bid: (i64, i64),
+        ask: (i64, i64),
+        l5: (i128, i128),
+    ) {
+        self.market_1m.on_book_l2_with_l5(si, bid, ask, l5);
     }
     pub fn on_book_mid(&mut self, si: usize, mid_e8: i64, now_ns: i64) -> Res {
         for v in &mut self.arm_vaults {

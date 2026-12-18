@@ -102,6 +102,31 @@ impl CycleFlushState {
         CycleEvalAction::None
     }
 
+    /// Settles cycle cashflows with optional operational cap, updates debt ledgers, and advances cycle.
+    pub fn settle_and_complete_capped(
+        &mut self,
+        ts_ns: i64,
+        w0_e8: i128,
+        op_after_flush_e8: i128,
+        flush_realized_net_e8: i128,
+        w_cap_e8: Option<i128>,
+    ) -> CycleSettlement {
+        let cset = compute_cycle_settlement_capped(
+            w0_e8,
+            op_after_flush_e8,
+            self.cycle_op_gain_e8,
+            flush_realized_net_e8,
+            self.liq_debt_e8,
+            w_cap_e8,
+        );
+        self.liq_debt_e8 = cset.liq_debt_after_e8;
+        self.cumulative_debt_paid_e8 = self
+            .cumulative_debt_paid_e8
+            .saturating_add(cset.debt_paid_e8);
+        self.complete_cycle(ts_ns);
+        cset
+    }
+
     /// Settles cycle cashflows, updates debt ledgers, and advances into the next cycle.
     pub fn settle_and_complete(
         &mut self,
@@ -110,19 +135,13 @@ impl CycleFlushState {
         op_after_flush_e8: i128,
         flush_realized_net_e8: i128,
     ) -> CycleSettlement {
-        let cset = compute_cycle_settlement(
+        self.settle_and_complete_capped(
+            ts_ns,
             w0_e8,
             op_after_flush_e8,
-            self.cycle_op_gain_e8,
             flush_realized_net_e8,
-            self.liq_debt_e8,
-        );
-        self.liq_debt_e8 = cset.liq_debt_after_e8;
-        self.cumulative_debt_paid_e8 = self
-            .cumulative_debt_paid_e8
-            .saturating_add(cset.debt_paid_e8);
-        self.complete_cycle(ts_ns);
-        cset
+            None,
+        )
     }
 
     /// Resets per-cycle state on completion, increments `cycles_completed`, preserves `limbo_ns` and debt.
@@ -134,16 +153,13 @@ impl CycleFlushState {
         self.cycles_completed = self.cycles_completed.saturating_add(1);
     }
 
-    /// Builds a read-only cycle-flush telemetry snapshot for the supplied cycle metrics.
+    /// Builds a read-only cycle-flush telemetry snapshot with optional operational cap.
     #[must_use]
-    pub fn telemetry(
+    pub fn telemetry_with_cap(
         &self,
         ts_ns: i64,
-        w_op_e8: i128,
-        vault_locked_e8: i128,
-        mature_reds: usize,
-        babies_spared: usize,
-        l_mat_e8: i128,
+        (w_op_e8, vault_locked_e8, w_cap_e8): (i128, i128, Option<i128>),
+        (mature_reds, babies_spared, l_mat_e8): (usize, usize, i128),
     ) -> CycleFlushTelemetry {
         let cycle_start_ts_ns = self.cycle_start_ts_ns.unwrap_or(ts_ns);
         let elapsed_ns = ts_ns.saturating_sub(cycle_start_ts_ns).max(0);
@@ -170,7 +186,26 @@ impl CycleFlushState {
             limbo_hours: (self.limbo_ns as f64) / (NS_PER_HOUR as f64),
             vault_locked_e8,
             w_op_e8,
+            w_cap_e8,
         }
+    }
+
+    /// Builds a read-only cycle-flush telemetry snapshot for the supplied cycle metrics.
+    #[must_use]
+    pub fn telemetry(
+        &self,
+        ts_ns: i64,
+        w_op_e8: i128,
+        vault_locked_e8: i128,
+        mature_reds: usize,
+        babies_spared: usize,
+        l_mat_e8: i128,
+    ) -> CycleFlushTelemetry {
+        self.telemetry_with_cap(
+            ts_ns,
+            (w_op_e8, vault_locked_e8, None),
+            (mature_reds, babies_spared, l_mat_e8),
+        )
     }
 
     fn accumulate_limbo(&mut self, start_ts: i64, prev: Option<i64>, ts_ns: i64, l_mat_e8: i128) {

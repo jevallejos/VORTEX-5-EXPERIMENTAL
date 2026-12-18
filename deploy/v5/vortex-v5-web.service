@@ -1,0 +1,33 @@
+[Unit]
+Description=VORTEX-5-EXPERIMENTAL Sprint #01 Loopback Forensic Web Observatory & /matrix (127.0.0.1:8795)
+After=vortex-v5-sprint.service
+Wants=vortex-v5-sprint.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/vortex-5-experimental
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=VORTEX_VAULT_DIR=data_local/vault_v5_s01_120h
+Environment=VORTEX_SUMMARY_JSON=data_local/v5_s01_120h_summary.json
+Environment=VORTEX_WEB_PORT=8795
+Environment="MALLOC_ARENA_MAX=2"
+ExecStart=/bin/bash /home/ubuntu/vortex-5-experimental/deploy/v5/run_v5_web.sh
+Nice=15
+IOSchedulingClass=idle
+MemoryHigh=160M
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadOnlyPaths=/home/ubuntu/vortex-5-experimental/data_local
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vortex-v5-web
+
+[Install]
+WantedBy=multi-user.target

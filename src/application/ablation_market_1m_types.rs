@@ -13,8 +13,10 @@ pub const BIT_HAS_BID_L1: u8 = 1 << 0;
 pub const BIT_HAS_ASK_L1: u8 = 1 << 1;
 pub const BIT_HAS_BASIS: u8 = 1 << 2;
 pub const BIT_HAS_FUNDING: u8 = 1 << 3;
+pub const BIT_HAS_BID_L5: u8 = 1 << 4;
+pub const BIT_HAS_ASK_L5: u8 = 1 << 5;
 
-/// Fixed-size zero-allocation 1m OHLC, L1 depth, flow, basis, funding, and Hawkes slot (`208 B`).
+/// Fixed-size zero-allocation 1m OHLC, L1/L5 depth, flow, basis, funding, and Hawkes slot (`240 B`).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct MarketBar1mSlot {
@@ -25,6 +27,8 @@ pub struct MarketBar1mSlot {
     pub min_l1_depth_e8: i128,
     pub min_bid_l1_e8: i128,
     pub min_ask_l1_e8: i128,
+    pub min_bid_l5_e8: i128,
+    pub min_ask_l5_e8: i128,
     pub buy_vol_1m_e8: i128,
     pub sell_vol_1m_e8: i128,
     pub close_mark_e8: i128,
@@ -37,7 +41,7 @@ pub struct MarketBar1mSlot {
     pub has_l1_depth: u8,
     pub flags: u8,
 }
-const _: () = assert!(std::mem::size_of::<MarketBar1mSlot>() <= 224);
+const _: () = assert!(std::mem::size_of::<MarketBar1mSlot>() <= 256);
 
 pub const EMPTY_SLOT: MarketBar1mSlot = MarketBar1mSlot {
     open_mid_e8: 0,
@@ -47,6 +51,8 @@ pub const EMPTY_SLOT: MarketBar1mSlot = MarketBar1mSlot {
     min_l1_depth_e8: 0,
     min_bid_l1_e8: 0,
     min_ask_l1_e8: 0,
+    min_bid_l5_e8: 0,
+    min_ask_l5_e8: 0,
     buy_vol_1m_e8: 0,
     sell_vol_1m_e8: 0,
     close_mark_e8: 0,
@@ -86,6 +92,10 @@ pub struct Market1mSymbol {
     pub min_bid_l1_e8: Option<i128>,
     #[serde(default)]
     pub min_ask_l1_e8: Option<i128>,
+    #[serde(default)]
+    pub min_bid_l5_e8: Option<i128>,
+    #[serde(default)]
+    pub min_ask_l5_e8: Option<i128>,
     #[serde(default)]
     pub buy_vol_1m_e8: i128,
     #[serde(default)]

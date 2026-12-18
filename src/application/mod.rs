@@ -25,3 +25,5 @@ pub mod ablation_vault_events;
 pub mod ablation_vault_sensors;
 pub mod ablation_vault_summary;
 pub mod ablation_vault_types;
+pub mod v5_s01_guards;
+pub mod v5_s01_sensors;

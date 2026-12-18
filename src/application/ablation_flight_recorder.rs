@@ -10,10 +10,13 @@ pub const FLIGHT_RING_SECS: usize = 60;
 /// Deduplication cooldown per `(arm, symbol, side, trigger)` in nanoseconds (5 minutes).
 pub const FLIGHT_DEDUP_WINDOW_NS: i64 = 300_000_000_000;
 /// Maximum number of ablation arms tracked by the deduplication table.
-pub const FLIGHT_MAX_ARMS: usize = 16;
+pub const FLIGHT_MAX_ARMS: usize = 8;
 /// MAE threshold (bps) corresponding to within 10% of isolated liquidation distance.
 pub const NEAR_LIQ_10PCT_MAE_BPS: f64 = 944.5;
-const FLIGHT_DEDUP_LEN: usize = FLIGHT_MAX_ARMS * MAX_TRACKED_SYMS * 2 * 2;
+/// Maximum position age (seconds) for fast 500 bps drawdown flight blackbox trigger.
+pub const FAST_DD_500BP_MAX_SECS: u32 = 600;
+const FLIGHT_TRIGGERS: usize = 3;
+const FLIGHT_DEDUP_LEN: usize = FLIGHT_MAX_ARMS * MAX_TRACKED_SYMS * 2 * FLIGHT_TRIGGERS;
 
 /// Compact 1-second market microstructure and volatility snapshot.
 #[repr(C)]
@@ -40,6 +43,8 @@ pub enum FlightTrigger {
     NearLiq10pct,
     #[serde(rename = "isolated_liquidation")]
     IsolatedLiquidation,
+    #[serde(rename = "fast_dd_500bp")]
+    FastDd500bp,
 }
 
 /// Complete forensic snapshot emitted when a near-liquidation or liquidation trigger fires.
@@ -211,22 +216,40 @@ impl FlightRecorder {
         }
     }
 
-    /// Returns the last up to 60 valid 1-second samples for symbol slot `si`, sorted ascending.
+    /// Returns the raw 60-second ring buffer slice for symbol slot `si`, if valid.
     #[must_use]
-    pub fn snapshot_samples(&self, si: usize) -> Vec<FlightSample1s> {
-        if si >= MAX_TRACKED_SYMS || self.last_sec[si] <= 0 {
+    pub fn ring_slice(&self, si: usize) -> Option<&[FlightSample1s; FLIGHT_RING_SECS]> {
+        self.rings.get(si)
+    }
+
+    /// Returns up to 60 causal 1-second samples at or before `now_ns` (or latest slot if `now_ns <= 0`), sorted ascending.
+    #[must_use]
+    pub fn snapshot_samples_at(&self, si: usize, now_ns: i64) -> Vec<FlightSample1s> {
+        if si >= MAX_TRACKED_SYMS {
             return Vec::new();
         }
-        let min_sec = self.last_sec[si]
-            .saturating_sub(FLIGHT_RING_SECS as i64)
-            .max(0);
+        let now_sec = if now_ns > 0 {
+            now_ns.div_euclid(1_000_000_000)
+        } else {
+            self.last_sec[si]
+        };
+        if now_sec <= 0 {
+            return Vec::new();
+        }
+        let min_sec = now_sec.saturating_sub(FLIGHT_RING_SECS as i64).max(0);
         let mut out: Vec<FlightSample1s> = self.rings[si]
             .iter()
             .copied()
-            .filter(|s| s.sec_epoch > min_sec)
+            .filter(|s| s.sec_epoch > min_sec && s.sec_epoch <= now_sec)
             .collect();
         out.sort_unstable_by_key(|s| s.sec_epoch);
         out
+    }
+
+    /// Returns the last up to 60 valid 1-second samples for symbol slot `si`, sorted ascending.
+    #[must_use]
+    pub fn snapshot_samples(&self, si: usize) -> Vec<FlightSample1s> {
+        self.snapshot_samples_at(si, 0)
     }
 
     /// Returns `true` and records `ts_ns` if `(arm_idx, si, side, trigger)` is outside the cooldown window.
@@ -242,8 +265,12 @@ impl FlightRecorder {
             return false;
         }
         let sd = usize::from(side != Side::Long);
-        let tr = usize::from(trigger == FlightTrigger::IsolatedLiquidation);
-        let idx = (((arm_idx * MAX_TRACKED_SYMS + si) * 2 + sd) * 2) + tr;
+        let tr = match trigger {
+            FlightTrigger::NearLiq10pct => 0,
+            FlightTrigger::IsolatedLiquidation => 1,
+            FlightTrigger::FastDd500bp => 2,
+        };
+        let idx = (((arm_idx * MAX_TRACKED_SYMS + si) * 2 + sd) * FLIGHT_TRIGGERS) + tr;
         let prev = self.dedup_ns[idx];
         let ok = prev == 0 || ts_ns.saturating_sub(prev) >= FLIGHT_DEDUP_WINDOW_NS;
         if ok {
@@ -274,7 +301,7 @@ impl FlightRecorder {
             mark_px_e8: px.1,
             mae_bps: fin_f64(px.2),
             dist_liq_pct: fin_f64(px.3),
-            samples: self.snapshot_samples(si),
+            samples: self.snapshot_samples_at(si, ts_ns),
         })
     }
 

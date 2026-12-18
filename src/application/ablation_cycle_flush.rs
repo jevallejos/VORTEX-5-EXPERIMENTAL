@@ -212,11 +212,12 @@ impl CycleFlushController {
             self.state.cycle_op_gain_e8,
             self.state.cycle_start_ts_ns.unwrap_or(ts_ns),
         );
-        let cset = self.state.settle_and_complete(
+        let cset = self.state.settle_and_complete_capped(
             ts_ns,
             ledger.initial_wallet_e8,
             ledger.wallet_e8,
             self.flush_exit_cashflow_e8,
+            ledger.cycle_meta.w_cap_e8,
         );
         ledger.apply_cycle_vault_transfer(cset.vault_transfer_e8)?;
         let drift_e8 = ledger.drift_e8()?;
@@ -258,13 +259,10 @@ impl CycleFlushController {
         let ts = [self.state.last_eval_ts_ns.unwrap_or(0), ts_ns][usize::from(ts_ns > 0)];
         let rb = Self::collect_reds(ledger, books, ts)?;
         let (w, v) = (ledger.w_op_e8(), ledger.vault_locked_e8());
-        Ok(self.state.telemetry(
+        Ok(self.state.telemetry_with_cap(
             ts,
-            w,
-            v,
-            rb.mature_reds.len(),
-            rb.babies_spared,
-            rb.l_mat_e8,
+            (w, v, ledger.cycle_meta.w_cap_e8),
+            (rb.mature_reds.len(), rb.babies_spared, rb.l_mat_e8),
         ))
     }
 }
@@ -286,6 +284,7 @@ pub(crate) fn on_ledger_fill(
     } else if is_liq {
         c.state.on_liquidation_loss(delta);
     } else {
+        // Entry/funding/TP/prune/CpeCombo1Hz cashflows flow into cycle_op_gain (G_c), never D_liq.
         c.state.on_operational_delta(delta);
     }
     if let Some((s, _, _)) = ex {

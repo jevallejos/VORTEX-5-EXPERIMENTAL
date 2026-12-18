@@ -1,4 +1,4 @@
-"""Observational tracker for the V4.2 Tier100 ($100 -> $150, +50.00%) milestone."""
+"""Observational tracker for the V5 Sprint #01 Tier100 ($100 -> $150, +50.00%) milestone."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import E8_F, GOAL_START_USD, GOAL_TARGET_USD, V4_ARMS, norm_tier_or_empty
+from . import E8_F, GOAL_START_USD, GOAL_TARGET_USD, V5_ARMS, norm_tier_or_empty
 
 
 def fmt_utc(ts_ns: int) -> str:
@@ -149,14 +149,14 @@ def compute_goal_100_to_150(
     tier100_cache: dict[str, list[tuple[int, float]]] | None = None,
     active_arms: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict[str, Any]:
-    """Compute observational $100 -> $150 (+50.00%) Tier100 progress across active arms (M1->M3->M4)."""
+    """Compute observational $100 -> $150 (+50.00%) Tier100 progress across all 7 V5 arms."""
     arms_out: list[dict[str, Any]] = []
     target_delta = GOAL_TARGET_USD - GOAL_START_USD
     if active_arms:
         active_set = set(active_arms)
-        selected_arms = [row for row in V4_ARMS if row[0] in active_set] or list(V4_ARMS)
+        selected_arms = [row for row in V5_ARMS if row[0] in active_set] or list(V5_ARMS)
     else:
-        selected_arms = list(V4_ARMS)
+        selected_arms = list(V5_ARMS)
     for arm, vdir, short, label, tr_on, _, cyc_var in selected_arms:
         if tier100_cache is not None and (arm in tier100_cache or vdir in tier100_cache):
             raw_pts = tier100_cache.get(arm) if arm in tier100_cache else (tier100_cache.get(vdir) or [])

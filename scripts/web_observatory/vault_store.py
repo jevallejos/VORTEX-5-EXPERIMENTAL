@@ -1,4 +1,4 @@
-"""Thread-safe V4.2 vault data store, anti-double-count metrics engine, and bounded-RAM queries."""
+"""Thread-safe V5 Sprint #01 vault data store, anti-double-count metrics engine, and bounded-RAM queries."""
 from __future__ import annotations
 
 from collections import OrderedDict, defaultdict, deque
@@ -13,8 +13,8 @@ import time
 from typing import Any, Callable
 
 from . import (
-    ARM_META, CAUSAL_DIFF_PAIRS, CLASSIFICATION, E8_F, M_CUM_V4, T_CRIT_V4,
-    V4_ARMS, V4_DEFAULT_TIERS, V4_TIERS, arm_badge_label, format_tier_label,
+    ARM_META, CAUSAL_DIFF_PAIRS, CLASSIFICATION, E8_F, M_CUM_V5, T_CRIT_V5,
+    V5_ARMS, V5_DEFAULT_TIERS, V5_TIERS, arm_badge_label, format_tier_label,
     is_forbidden_all, is_fortress_arm, norm_arm_any, norm_tier_or_empty,
     resolve_arm_strict, resolve_tier_strict, tier_w0_e8, universe_for_arm,
 )
@@ -22,10 +22,10 @@ from .goal_metrics import (
     compress_compact_series, compute_goal_100_to_150, fmt_utc, tier100_compact_from_tier,
 )
 
-HEALTH_TTL_SECS, TARGET_HOURS, MIB = 10.0, 168.0, 1024.0 * 1024.0
+HEALTH_TTL_SECS, TARGET_HOURS, MIB = 10.0, 120.0, 1024.0 * 1024.0
 _PRUNE_LVL = {"AntiStub": "Nivel 0 (AntiStub)", "BreakevenDecay": "Nivel 1 (BreakevenDecay)", "Emergency": "Nivel 2 (Emergency)"}
-_V4_SVCS = ("vortex-alfa4-168h.service", "vortex-alfa4-web.service", "vortex-alfa4-tg.service")
-_VETO_KEYS = ("oracle", "hawkes", "friction", "vol_cap", "storm_shield", "btc_guard", "slot_cap", "imbalance_penalty")
+_V5_SVCS = ("vortex-v5-sprint.service", "vortex-v5-web.service")
+_VETO_KEYS = ("oracle", "hawkes", "friction", "vol_cap", "storm_shield", "dir_drift", "btc_guard", "slot_cap", "imbalance_penalty")
 _MK_KEYS = ("markout_1s_bps", "markout_5s_bps", "markout_15s_bps", "markout_60s_bps")
 _TRADES_MAXLEN = 2000
 _EVENTS_MAXLEN = 1000
@@ -40,7 +40,7 @@ _EVENT_OPT_SLOTS = (
     "theta_pct", "ratio_pct", "drift_e8", "variant", "cycle_num", "rule", "action",
     "cost_e8", "sinking_fund_e8", "mae_bps", "amount_e8", "vault_pending_after_e8",
     "phase_after", "mark_price_e8", "funding_cost_e8", "margin_lost_e8", "net_e8",
-    "trade_id", "status", "detail",
+    "trade_id", "status", "detail", "engine_rss_kib", "feeder_rss_kib",
 )
 
 
@@ -167,6 +167,9 @@ class _TradeRec:
         "wallet_after_usd", "vault_locked_usd", "sinking_fund_after_usd",
         "net_bps", "mfe_bps", "mae_bps", "min_dist_liq_pct", "score_3f",
         "u_bin_bps", "spread_bin_bps", "spread_byb_bps", "sigma_60s_bps",
+        "entry_bid_l1_e8", "entry_ask_l1_e8", "entry_basis_bps", "entry_ofi_10s",
+        "entry_hawkes_rho", "entry_spread_bps", "queue_wait_ms", "partial_fills",
+        "l1_ratio_at_fill",
     )
 
     def __init__(self, row: dict[str, Any], arm: str, tier: str) -> None:
@@ -206,10 +209,19 @@ class _TradeRec:
         self.spread_bin_bps: float = _f(row.get("spread_bin_bps"))
         self.spread_byb_bps: float = _f(row.get("spread_byb_bps"))
         self.sigma_60s_bps: float = _f(row.get("sigma_60s_bps"))
+        self.entry_bid_l1_e8: int | None = _opt_i(row.get("entry_bid_l1_e8"))
+        self.entry_ask_l1_e8: int | None = _opt_i(row.get("entry_ask_l1_e8"))
+        self.entry_basis_bps: float | None = _opt_f(row.get("entry_basis_bps"))
+        self.entry_ofi_10s: float | None = _opt_f(row.get("entry_ofi_10s"))
+        self.entry_hawkes_rho: float | None = _opt_f(row.get("entry_hawkes_rho"))
+        self.entry_spread_bps: float | None = _opt_f(row.get("entry_spread_bps"))
+        self.queue_wait_ms: int | None = _opt_i(row.get("queue_wait_ms"))
+        self.partial_fills: int | None = _opt_i(row.get("partial_fills"))
+        self.l1_ratio_at_fill: float | None = _opt_f(row.get("l1_ratio_at_fill"))
 
     def to_dict(self, mk_tuple: tuple[float | None, float | None, float | None, float | None] | None = None) -> dict[str, Any]:
         mk = mk_tuple or (None, None, None, None)
-        return {
+        out: dict[str, Any] = {
             "trade_id": self.trade_id, "arm": self.arm, "tier": self.tier, "symbol": self.symbol, "side": self.side,
             "ts_ns": self.ts_ns, "close_ts_ns": self.ts_ns, "first_fill_ts_ns": self.first_fill_ts_ns,
             "hold_secs": self.hold_secs, "fees_usd": self.fees_usd, "fee_in_usd": self.fee_in_usd,
@@ -226,6 +238,13 @@ class _TradeRec:
             "spread_byb_bps": self.spread_byb_bps, "sigma_60s_bps": self.sigma_60s_bps,
             "markout_1s_bps": mk[0], "markout_5s_bps": mk[1], "markout_15s_bps": mk[2], "markout_60s_bps": mk[3],
         }
+        for k in (
+            "entry_bid_l1_e8", "entry_ask_l1_e8", "entry_basis_bps", "entry_ofi_10s",
+            "entry_hawkes_rho", "entry_spread_bps", "queue_wait_ms", "partial_fills", "l1_ratio_at_fill",
+        ):
+            if (val := getattr(self, k)) is not None:
+                out[k] = val
+        return out
 
 
 class _EventRec:
@@ -275,6 +294,8 @@ class _EventRec:
         self.trade_id = _opt_i(row.get("trade_id"))
         self.status = _opt_intern(row.get("status"))
         self.detail = str(row["detail"]) if row.get("detail") is not None else None
+        self.engine_rss_kib = _opt_i(row.get("engine_rss_kib"))
+        self.feeder_rss_kib = _opt_i(row.get("feeder_rss_kib"))
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -371,7 +392,10 @@ class _ArmVaultCache:
         self.feeder_last_ts_ns: int = 0
         self.feeder_last_status: str = ""
         self.feeder_last_detail: str = ""
+        self.feeder_last_engine_rss_kib: int = 0
+        self.feeder_last_feeder_rss_kib: int = 0
         self.feeder_reconnects: int = 0
+        self.fast_dd_500bp_count: int = 0
         self.latest_trade_by_tier: dict[str, dict[str, Any]] = {}
         self.fifo_by_tier: dict[str, _FifoAccum] = defaultdict(_FifoAccum)
         self.event_counts: dict[tuple[str, str], int] = defaultdict(int)
@@ -406,7 +430,10 @@ class _ArmVaultCache:
         self.feeder_last_ts_ns = 0
         self.feeder_last_status = ""
         self.feeder_last_detail = ""
+        self.feeder_last_engine_rss_kib = 0
+        self.feeder_last_feeder_rss_kib = 0
         self.feeder_reconnects = 0
+        self.fast_dd_500bp_count = 0
         self.post_close_total = self.post_close_completed = 0
         self.post_close_hit_p8_up = self.post_close_hit_p8_down = 0
         self.post_close_sum_mfe = self.post_close_sum_mae = 0.0
@@ -443,6 +470,8 @@ class _ArmVaultCache:
         self.event_counts[(sys.intern(tier), sys.intern(et))] += 1
 
         if et in ("queue_abort", "slot_veto_signal", "flight_blackbox_60s", "shield_veto_signal"):
+            if et == "flight_blackbox_60s" and row.get("trigger") == "fast_dd_500bp":
+                self.fast_dd_500bp_count += 1
             return
 
         if et == "post_close_update":
@@ -481,6 +510,10 @@ class _ArmVaultCache:
                 self.feeder_last_ts_ns = ts_ns
                 self.feeder_last_status = st_str
                 self.feeder_last_detail = ev.detail or ""
+                if ev.engine_rss_kib is not None:
+                    self.feeder_last_engine_rss_kib = ev.engine_rss_kib
+                if ev.feeder_rss_kib is not None:
+                    self.feeder_last_feeder_rss_kib = ev.feeder_rss_kib
             if "RECONNECT" in st_str.upper():
                 self.feeder_reconnects += 1
             self.feeder_events.append(ev)
@@ -554,7 +587,7 @@ def _cmd_out(args: list[str]) -> str:
 
 def _collect_server_health(base_dir: Path) -> dict[str, Any]:
     services, mem, df, dt, dp = {}, {}, 0.0, 0.0, 0.0
-    for svc in _V4_SVCS:
+    for svc in _V5_SVCS:
         kv = dict(
             ln.split("=", 1)
             for ln in _cmd_out(["systemctl", "show", svc, "-p", "ActiveState", "-p", "SubState", "-p", "NRestarts", "-p", "MemoryCurrent", "-p", "MemoryPeak"]).splitlines()
@@ -579,7 +612,7 @@ def _collect_server_health(base_dir: Path) -> dict[str, Any]:
     except OSError:
         pass
     warns = [
-        ln for ln in _cmd_out(["journalctl", "-u", _V4_SVCS[0], "-n", "120", "--no-pager"]).splitlines()
+        ln for ln in _cmd_out(["journalctl", "-u", _V5_SVCS[0], "-n", "120", "--no-pager"]).splitlines()
         if any(t in ln.lower() for t in ("error", "warn", "traceback", "exception", "fail"))
     ][-8:]
     return {
@@ -620,7 +653,8 @@ def _build_portfolio_row(
         sf = vp = deficit = sweeps = 0
         w_op = _i(cf["w_op_e8"]) if cf.get("w_op_e8") is not None else (w0_e8 + _i(pick("compound_e8")))
         comp = _i(pick("compound_e8")) if pick("compound_e8") is not None else max(0, w_op - w0_e8)
-        eff_clip = ec if (ec := _i(pick("effective_clip_e8"))) > 0 else (w_op * 21) // 64
+        base_w = min(w_op, _i(cf["w_cap_e8"])) if cf.get("w_cap_e8") is not None else w_op
+        eff_clip = ec if (ec := _i(pick("effective_clip_e8"))) > 0 else (base_w * 21) // 64
         phase = str(cf.get("cycle_state") or "LOCKED_24H")
     else:
         vl = sf = vp = comp = deficit = sweeps = 0
@@ -643,11 +677,16 @@ def _build_portfolio_row(
         vc_raw = pick("vol_cap_vetoes")
     vol_cap_vetoes = _i(vc_raw)
     vetoes_dict["vol_cap"] = vol_cap_vetoes
+    dd_raw = vb.get("dir_drift")
+    if dd_raw is None:
+        dd_raw = pick("dir_drift_vetoes")
+    dir_drift_vetoes = _i(dd_raw)
+    vetoes_dict["dir_drift"] = dir_drift_vetoes
     act_l, act_s = slots if (slots[0] or slots[1]) else (_i(r.get("active_longs")), _i(r.get("active_shorts")))
     is_fortress = is_fortress_arm(arm)
     arm_badge = arm_badge_label(arm)
 
-    cyc_op_e8 = _i(cf["cycle_op_gain_e8"]) if cf.get("cycle_op_gain_e8") is not None else _i(cf.get("cycle_realized_net_e8"))
+    cyc_op_e8 = _i(cf.get("cycle_op_gain_e8")) if cf.get("cycle_op_gain_e8") is not None else _i(cf.get("cycle_realized_net_e8"))
     liq_debt_e8 = _i(cf.get("liq_debt_e8"))
     debt_paid_e8 = _i(cf.get("debt_paid_e8"))
     g_min_e8 = _i(cf.get("g_min_e8"))
@@ -669,10 +708,10 @@ def _build_portfolio_row(
         "funding_usd": fund_e8 / E8_F, "gross_usd": (net_e8 + fees_e8 + fund_e8) / E8_F,
         "active_long": act_l, "active_short": act_s, "vetoes": vetoes_dict,
         "vol_cap_vetoes": vol_cap_vetoes, "storm_shield_vetoes": storm_shield_vetoes,
-        "is_fortress": is_fortress, "arm_badge": arm_badge,
+        "dir_drift_vetoes": dir_drift_vetoes, "is_fortress": is_fortress, "arm_badge": arm_badge,
         "cycle_variant": cyc_var or str(cf.get("variant") or ""),
         "cycle_engine_variant": str(cf.get("variant") or cyc_var),
-        "cycle_state": str(cf.get("cycle_state") or ("N/A (Ref)" if not cyc_var else "LOCKED_24H")),
+        "cycle_state": str(cf.get("cycle_state") or "LOCKED_24H"),
         "cycle_elapsed_h": round(_f(cf.get("cycle_elapsed_h")), 2),
         "cycle_op_gain_e8": cyc_op_e8,
         "cycle_op_gain_usd": cyc_op_e8 / E8_F,
@@ -748,7 +787,7 @@ def _build_open_position(row: dict[str, Any], arm: str, tier: str, port: dict[st
 
 
 class VaultObservatoryStore:
-    """Isolated V4.2 Cycle-Flush & Fortress V3 observatory store with bounded-RAM streaming ingestion."""
+    """Isolated V5 Sprint #01 observatory store with bounded-RAM streaming ingestion."""
 
     def __init__(self, vault_dir: Path | None = None, summary_path: Path | None = None, events_path: Path | None = None, trades_path: Path | None = None) -> None:
         self.vault_dir = Path(vault_dir) if vault_dir else None
@@ -756,26 +795,28 @@ class VaultObservatoryStore:
         self.events_path = Path(events_path) if events_path else None
         self.trades_path = Path(trades_path) if trades_path else None
         self._lock = threading.Lock()
-        self._arms = {a: _ArmVaultCache(a, vd) for a, vd, *_ in V4_ARMS}
+        self._arms = {a: _ArmVaultCache(a, vd) for a, vd, *_ in V5_ARMS}
         self._jcache: dict[str, tuple[tuple[int, int, int], dict[str, Any]]] = {}
         self._mkt_tail = _JsonlTail()
         self._market_bars_by_sym: dict[str, deque[_MarketBar1m]] = {}
         self._market_pulses = self._market_first_ts_ns = self._market_last_ts_ns = 0
         self._market_last_btc_u_bps = 0.0
         self._market_mid_present = self._market_mid_slots = 0
+        self._market_l5_present = self._market_l5_slots = 0
         self._market_file_present = False
         self._leg_ev_tail, self._leg_tr_tail = _JsonlTail(), _JsonlTail()
         self._leg_pulse: dict[str, Any] | None = None
         self._leg_first_ts_ns = self._leg_pulses = 0
         self._health_ts, self._health_cache, self._last_mode = 0.0, {}, ""
-        self._last_active_arms: list[str] = [a for a, *_ in V4_ARMS]
-        self._last_active_tiers: list[str] = list(V4_DEFAULT_TIERS)
+        self._last_active_arms: list[str] = [a for a, *_ in V5_ARMS]
+        self._last_active_tiers: list[str] = list(V5_DEFAULT_TIERS)
 
     def _reset_market(self) -> None:
         self._market_bars_by_sym.clear()
         self._market_pulses = self._market_first_ts_ns = self._market_last_ts_ns = 0
         self._market_last_btc_u_bps = 0.0
         self._market_mid_present = self._market_mid_slots = 0
+        self._market_l5_present = self._market_l5_slots = 0
         self._market_file_present = False
 
     def _ingest_market(self, row: dict[str, Any]) -> None:
@@ -790,11 +831,13 @@ class VaultObservatoryStore:
         self._market_last_btc_u_bps = _f(row.get("btc_u_bps"))
         ts_ms = ts_ns // 1_000_000
         syms = row.get("symbols") or ()
-        sym_cnt = mid_present = 0
+        sym_cnt = mid_present = l5_present = 0
         for s_row in syms:
             if not isinstance(s_row, dict):
                 continue
             sym_cnt += 1
+            if _i(s_row.get("min_bid_l5_e8")) > 0 and _i(s_row.get("min_ask_l5_e8")) > 0:
+                l5_present += 1
             c_raw = s_row.get("close_mid_e8") if s_row.get("close_mid_e8") is not None else s_row.get("mid_e8")
             c_e8 = _i(c_raw)
             o_e8 = _i(s_row.get("open_mid_e8")) or c_e8
@@ -823,14 +866,16 @@ class VaultObservatoryStore:
                     )
         self._market_mid_present += mid_present
         self._market_mid_slots += sym_cnt
+        self._market_l5_present += l5_present
+        self._market_l5_slots += sym_cnt
 
     def _detect_mode(self) -> str:
         vd = self.vault_dir
         if vd is not None and ((vd / "latest_state.json").is_file() or (vd / "summary_all.json").is_file() or any((vd / c.vdir).is_dir() for c in self._arms.values())):
-            return "vault_v4"
+            return "vault_v5"
         if any(p is not None and p.is_file() for p in (self.summary_path, self.events_path, self.trades_path)):
             return "legacy"
-        return "vault_v4" if vd is not None else "legacy"
+        return "vault_v5" if vd is not None else "legacy"
 
     def _reset_leg_events(self) -> None:
         self._leg_pulse = None
@@ -866,14 +911,14 @@ class VaultObservatoryStore:
     def _refresh_unlocked(self) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None, dict[str, dict[str, Any]]]:
         mode = self._detect_mode()
         if self._last_mode and mode != self._last_mode:
-            self._arms = {a: _ArmVaultCache(a, vd) for a, vd, *_ in V4_ARMS}
+            self._arms = {a: _ArmVaultCache(a, vd) for a, vd, *_ in V5_ARMS}
             self._mkt_tail = _JsonlTail()
             self._reset_market()
             self._leg_pulse = None
             self._leg_first_ts_ns = self._leg_pulses = 0
             self._leg_ev_tail, self._leg_tr_tail = _JsonlTail(), _JsonlTail()
         self._last_mode = mode
-        if mode == "vault_v4" and self.vault_dir is not None:
+        if mode == "vault_v5" and self.vault_dir is not None:
             latest = _read_json_cached(self._jcache, "latest", self.vault_dir / "latest_state.json")
             sum_all = _read_json_cached(self._jcache, "sum_all", self.vault_dir / "summary_all.json")
             mkt_path = self.vault_dir / "market_1m.jsonl"
@@ -899,7 +944,7 @@ class VaultObservatoryStore:
         return self._health_cache
 
     def get_audit_payload(self, force_health: bool = False) -> dict[str, Any]:
-        """Return isolated NxT portfolios, differentials, open positions, $100->$150 goal, and vault health."""
+        """Return isolated 7x4 portfolios, 24 differentials, open positions, $100->$150 goal, and vault health."""
         with self._lock:
             mode, latest, sum_all, av_map = self._refresh_unlocked()
             if sum_all is not None:
@@ -909,24 +954,27 @@ class VaultObservatoryStore:
                 run_id = str(sum_all.get("run_id") or (latest or {}).get("run_id") or "")
                 pulse_seq, last_ts_ns = _i((latest or {}).get("pulse_seq")), _i((latest or {}).get("ts_ns"))
                 global_drift = _i(sum_all.get("global_max_abs_drift_e8") or s_in.get("global_max_abs_drift_e8"))
+                m_cum_val = _i(s_in.get("m_cum_v5") or sum_all.get("m_cum_v5") or s_in.get("m_cum_ref") or M_CUM_V5)
             elif latest is not None:
                 status, raw_snaps, raw_open = "PULSE", latest.get("snapshots") or [], latest.get("open_positions") or []
                 ev_proc, pulse_seq = _i(latest.get("events_processed")), _i(latest.get("pulse_seq"))
                 last_ts_ns, run_id = _i(latest.get("ts_ns")), str(latest.get("run_id") or "")
                 global_drift = _i(latest.get("global_max_abs_drift_e8"))
+                m_cum_val = M_CUM_V5
             else:
                 has_dir = self.vault_dir is not None and (self.vault_dir.is_dir() or any((self.vault_dir / c.vdir).is_dir() for c in self._arms.values()))
                 status, raw_snaps, raw_open, ev_proc, pulse_seq, last_ts_ns, run_id, global_drift = (
                     ("WAITING" if has_dir else "OFFLINE"), [], [], 0, 0, 0, "", 0
                 )
+                m_cum_val = M_CUM_V5
 
             present_tiers = {t for r in raw_snaps if isinstance(r, dict) and (t := norm_tier_or_empty(r.get("tier")))}
-            active_tiers = [t for t, _, _ in V4_TIERS if t in present_tiers] or list(V4_DEFAULT_TIERS)
+            active_tiers = [t for t, _, _ in V5_TIERS if t in present_tiers] or list(V5_DEFAULT_TIERS)
             self._last_active_tiers = list(active_tiers)
             present_arms = {a for r in raw_snaps if isinstance(r, dict) and (a := norm_arm_any(r.get("arm"))) in self._arms}
-            if not present_arms and mode == "vault_v4" and self.vault_dir is not None:
+            if not present_arms and mode == "vault_v5" and self.vault_dir is not None:
                 present_arms = {a for a, c in self._arms.items() if (self.vault_dir / c.vdir).is_dir()}
-            active_arms = [a for a, *_ in V4_ARMS if a in present_arms] or [a for a, *_ in V4_ARMS]
+            active_arms = [a for a, *_ in V5_ARMS if a in present_arms] or [a for a, *_ in V5_ARMS]
             self._last_active_arms = list(active_arms)
             snap_by_key = {(a, t): r for r in raw_snaps if isinstance(r, dict) and (a := norm_arm_any(r.get("arm"))) in self._arms and (t := norm_tier_or_empty(r.get("tier")))}
             slots: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
@@ -976,7 +1024,7 @@ class VaultObservatoryStore:
                 if (pa := by_key.get((a, tier))) and (pb := by_key.get((b, tier)))
             ]
             goal = compute_goal_100_to_150(
-                self.vault_dir if mode == "vault_v4" else None,
+                self.vault_dir if mode == "vault_v5" else None,
                 {k: v for k, v in by_key.items() if v["has_data"]},
                 tier100_cache={a: list(c.tier100_series) for a, c in self._arms.items()},
                 active_arms=active_arms,
@@ -988,6 +1036,8 @@ class VaultObservatoryStore:
                 "last_utc": fmt_utc(best_fc.feeder_last_ts_ns),
                 "last_status": best_fc.feeder_last_status,
                 "last_detail": best_fc.feeder_last_detail,
+                "engine_rss_kib": best_fc.feeder_last_engine_rss_kib,
+                "feeder_rss_kib": best_fc.feeder_last_feeder_rss_kib,
                 "reconnects_count": max((c.feeder_reconnects for c in self._arms.values()), default=0),
                 "events_count": max((c.event_counts.get(("", "feeder_status"), 0) for c in self._arms.values()), default=0),
                 "recent": [e.to_dict() for e in list(best_fc.feeder_events)[-10:]],
@@ -1026,12 +1076,15 @@ class VaultObservatoryStore:
                 "present": mid_pres,
                 "total": mid_slots,
                 "coverage_pct": round(100.0 * mid_pres / mid_slots, 2) if mid_slots > 0 else 0.0,
+                "l5_present": self._market_l5_present,
+                "l5_total": self._market_l5_slots,
+                "l5_coverage_pct": round(100.0 * self._market_l5_present / self._market_l5_slots, 2) if self._market_l5_slots > 0 else 0.0,
                 "symbols_with_history": sym_hist,
                 "market_1m_pulses": self._market_pulses,
                 "market_1m_mb": mkt_mb,
             }
 
-            run_ts = int(run_id[7:]) if run_id.startswith("v4_run_") and run_id[7:].isdigit() else 0
+            run_ts = int(run_id[7:]) if run_id.startswith("v5_run_") and run_id[7:].isdigit() else 0
             first_cands = (
                 [c.first_ts_ns for c in self._arms.values() if c.first_ts_ns > 0]
                 + ([self._market_first_ts_ns] if self._market_first_ts_ns > 0 else [])
@@ -1065,6 +1118,8 @@ class VaultObservatoryStore:
                     "queue_abort_count": sum(cnt for (_, et), cnt in c.event_counts.items() if et == "queue_abort"),
                     "slot_veto_count": sum(cnt for (_, et), cnt in c.event_counts.items() if et == "slot_veto_signal"),
                     "storm_shield_vetoes": sum(by_key[(arm, t)]["storm_shield_vetoes"] for t in active_tiers if (arm, t) in by_key),
+                    "dir_drift_vetoes": sum(by_key[(arm, t)]["dir_drift_vetoes"] for t in active_tiers if (arm, t) in by_key),
+                    "fast_dd_500bp_count": c.fast_dd_500bp_count,
                     "mid_e8_present": c.mid_e8_present_total,
                     "mid_e8_total": c.mid_e8_slots_total,
                     "feeder_status_count": c.event_counts.get(("", "feeder_status"), 0),
@@ -1079,8 +1134,9 @@ class VaultObservatoryStore:
 
         return {
             "mode": mode, "status": status, "classification": CLASSIFICATION,
-            "m_cum_ref": M_CUM_V4, "t_crit_ref": T_CRIT_V4,
-            "banner": f"VORTEX-ALFA-4.2 {CLASSIFICATION} ($0.00 | {len(active_arms)}x{len(active_tiers)} | M_cum={M_CUM_V4} | t_crit={T_CRIT_V4})",
+            "m_cum": m_cum_val, "m_cum_v5": m_cum_val, "m_cum_ref": m_cum_val,
+            "t_crit": T_CRIT_V5, "t_crit_ref": T_CRIT_V5,
+            "banner": f"VORTEX-5-EXPERIMENTAL | Sprint #01 (120h / Guillotina 72h) | M_cum_v5={m_cum_val}",
             "active_arms": active_arms, "active_tiers": active_tiers, "run_id": run_id or "-",
             "utc_now": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "pulses": pulse_seq or max([c.regime_pulses for c in self._arms.values()] + [self._market_pulses, self._leg_pulses]),
@@ -1152,7 +1208,7 @@ class VaultObservatoryStore:
         }
 
     def get_arm_events(self, arm: str, tier: str, limit: int = 100, event_type: str = "") -> dict[str, Any]:
-        """Query Cycle-Flush, Option A+, Feeder, and Pruning events isolated to one (arm, tier)."""
+        """Query Cycle-Flush, Feeder, and Pruning events isolated to one (arm, tier)."""
         canon_arm, canon_tier = resolve_arm_strict(arm), resolve_tier_strict(tier)
         if event_type.strip() and is_forbidden_all(event_type):
             raise ValueError(f"forbidden event_type filter: {event_type!r}")
@@ -1189,7 +1245,7 @@ class VaultObservatoryStore:
         with self._lock:
             mode, latest, sum_all, av_map = self._refresh_unlocked()
             c = self._arms[canon_arm]
-            av = av_map.get(canon_arm) if mode == "vault_v4" else None
+            av = av_map.get(canon_arm) if mode == "vault_v5" else None
             snap_src = (sum_all.get("summary") or {}).get("portfolios") or sum_all.get("portfolios") or [] if sum_all else ((latest or {}).get("snapshots") or [])
             snap_tiers = {t for r in snap_src if isinstance(r, dict) and (t := norm_tier_or_empty(r.get("tier")))}
             fallback_tiers = list(self._last_active_tiers)
@@ -1200,7 +1256,7 @@ class VaultObservatoryStore:
         curve = {norm_tier_or_empty(r.get("tier")): r for r in (av or {}).get("fill_ratio_curve") or () if isinstance(r, dict)}
         tier_set = (snap_tiers or set(fallback_tiers)) | set(curve) | set(fifo_snap)
         rows = []
-        for tier, lbl, usd in [x for x in V4_TIERS if x[0] in tier_set]:
+        for tier, lbl, usd in [x for x in V5_TIERS if x[0] in tier_set]:
             b = curve.get(tier)
             acc_t = fifo_snap.get(tier)
             n = _i(b["trades"]) if b else (acc_t[0] if acc_t else 0)
@@ -1268,7 +1324,7 @@ class VaultObservatoryStore:
         }
 
     def build_audit_text(self) -> str:
-        """Build complete V4.2 Cycle-Flush & Fortress V3 forensic plain-text audit report."""
+        """Build complete V5 Sprint #01 forensic plain-text audit report."""
         d = self.get_audit_payload(force_health=True)
         h = d["health"]
         n_a = len(d.get("active_arms") or ())
@@ -1276,35 +1332,35 @@ class VaultObservatoryStore:
         fh, pc, mc = d["feeder_health"], d["post_close_summary"], d["mid_e8_coverage"]
         svcs_txt = " | ".join(f"{k}={v.get('state', 'unknown')}({v.get('mem_mib', 0.0)}MiB)" for k, v in (h.get("services") or {}).items())
         lines = [
-            f"=== VORTEX-ALFA-4.2 FORENSIC AUDIT ({d['classification']}) ===",
+            f"=== VORTEX-5-EXPERIMENTAL FORENSIC AUDIT ({d['classification']}) ===",
             f"UTC: {d['utc_now']} | MODE: {d['mode']} | STATUS: {d['status']} | RUN: {d['run_id']}",
-            f"PROGRESO: {d['elapsed_h']:.2f}h / {d['target_h']:.0f}h ({d['progress_pct']:.1f}%) | PULSES: {d['pulses']} | EVENTS: {d['events_processed']:,} | DRIFT_E8: {d['global_max_abs_drift_e8']} | M_cum={d['m_cum_ref']} | t_crit={d['t_crit_ref']}",
+            f"PROGRESO: {d['elapsed_h']:.2f}h / {d['target_h']:.0f}h ({d['progress_pct']:.1f}%) | PULSES: {d['pulses']} | EVENTS: {d['events_processed']:,} | DRIFT_E8: {d['global_max_abs_drift_e8']} | M_cum_v5={d['m_cum']} | t_crit={d['t_crit']:.4f}",
             f"HOST_RAM: {h['host_ram_avail_mb']:.0f}/{h['host_ram_total_mb']:.0f}MB | DISK_FREE: {h['disk_free_gb']}/{h['disk_total_gb']}GB ({h['disk_used_pct']}% used) | SERVICES: {svcs_txt}",
-            f"FEEDER: status={fh['last_status'] or '-'} last_utc={fh['last_utc']} reconnects={fh['reconnects_count']} events={fh['events_count']} | POST_CLOSE: {pc['completed']}/{pc['total']} p8_up={pc['hit_p8_up']} ({pc['hit_p8_up_pct']}%) avgMFE={pc['avg_post_mfe_bps']:+.2f}bp | MID_E8 ({mc.get('source', '-')}): {mc['present']}/{mc['total']} ({mc['coverage_pct']}%)",
+            f"FEEDER: status={fh['last_status'] or '-'} last_utc={fh['last_utc']} reconnects={fh['reconnects_count']} events={fh['events_count']} rss_kib(eng={fh.get('engine_rss_kib', 0)},feed={fh.get('feeder_rss_kib', 0)}) | POST_CLOSE: {pc['completed']}/{pc['total']} p8_up={pc['hit_p8_up']} ({pc['hit_p8_up_pct']}%) | MID_E8 ({mc.get('source', '-')}): {mc['present']}/{mc['total']} ({mc['coverage_pct']}%) L5_BV01={mc.get('l5_present', 0)}/{mc.get('l5_total', 0)}",
             "",
             "=== [1/4] META $100 -> $150 (Tier100, +50.00%) ===",
         ]
         lines += [
-            f"{a['short']:5s} {a['arm']:12s} | E_MTM=${a['current_e_mtm_usd']:7.4f} (Op=${a['op_wallet_usd']:7.4f} uPnL={a['upnl_usd']:+7.4f} VL=${a['vault_locked_usd']:6.4f}) | Peak=${a['peak_e_mtm_usd']:7.4f} | Prog={a['progress_pct']:+6.2f}% | Hit150={a['hit_150']} ({a['first_hit_150_utc'] or '-'}) | ETA={a['eta_hours']}h"
+            f"{a['short']:5s} {a['arm']:20s} | E_MTM=${a['current_e_mtm_usd']:7.4f} (Op=${a['op_wallet_usd']:7.4f} uPnL={a['upnl_usd']:+7.4f} VL=${a['vault_locked_usd']:6.4f}) | Peak=${a['peak_e_mtm_usd']:7.4f} | Prog={a['progress_pct']:+6.2f}% | Hit150={a['hit_150']} ({a['first_hit_150_utc'] or '-'}) | ETA={a['eta_hours']}h"
             for a in d["goal_100_to_150"]["arms"]
         ]
         lines += ["", f"=== [2/4] MATRIZ {len(d['portfolios'])} PORTAFOLIOS ({n_a} BRAZOS x {n_t} TIERS) ==="]
         lines += [
-            f"{p['short']:5s} {p['tier']:10s} | Op=${p['op_wallet_usd']:9.4f} VL=${p['vault_locked_usd']:8.4f} E_MTM=${p['e_total_mtm_usd']:9.4f} ({p['mtm_pct']:+6.2f}%) | uPnL={p['upnl_usd']:+8.4f} ({p['upnl_pct_cap']:+5.2f}%Cap) | Net={p['net_usd']:+8.4f} | {p['cycle_state']:10s} Cyc={p['cycles_completed']} Gc=${p['cycle_op_gain_usd']:+7.2f} Debt=${p['liq_debt_usd']:6.2f}/Paid=${p['debt_paid_usd']:6.2f} Spared={p['babies_spared']} r={p['ratio_pct']:.2f}%/th={p['theta_pct']:.2f}% VolCap={p['vol_cap_vetoes']} StormShield={p['storm_shield_vetoes']} T={p['trades_closed']} {p['wins']}/{p['losses']} L={p['liquidations_count']} D={p['max_abs_drift_e8']}"
+            f"{p['short']:5s} {p['tier']:10s} | Op=${p['op_wallet_usd']:9.4f} VL=${p['vault_locked_usd']:8.4f} E_MTM=${p['e_total_mtm_usd']:9.4f} ({p['mtm_pct']:+6.2f}%) | uPnL={p['upnl_usd']:+8.4f} ({p['upnl_pct_cap']:+5.2f}%Cap) | Net={p['net_usd']:+8.4f} | {p['cycle_state']:10s} Cyc={p['cycles_completed']} Gc=${p['cycle_op_gain_usd']:+7.2f} Debt=${p['liq_debt_usd']:6.2f}/Paid=${p['debt_paid_usd']:6.2f} Spared={p['babies_spared']} r={p['ratio_pct']:.2f}%/th={p['theta_pct']:.2f}% VolCap={p['vol_cap_vetoes']} StormShield={p['storm_shield_vetoes']} DirDrift={p['dir_drift_vetoes']} T={p['trades_closed']} {p['wins']}/{p['losses']} L={p['liquidations_count']} D={p['max_abs_drift_e8']}"
             for p in d["portfolios"]
         ]
-        lines += ["", "=== [3/4] DIFERENCIALES CAUSALES V4.2 ==="]
+        lines += ["", "=== [3/4] DIFERENCIALES CAUSALES V5 SPRINT #01 ==="]
         lines += [
-            f"{df['tier']:10s} | {df['pair']:24s} | dE_MTM={df['d_mtm_usd']:+9.4f} | dNet={df['d_net_usd']:+9.4f} | dVL={df['d_vault_locked_usd']:+8.4f} | dMAE95={df['d_mae95_bps']:+6.1f} | dLiq={df['d_liq']:+d}"
+            f"{df['tier']:10s} | {df['pair']:34s} | dE_MTM={df['d_mtm_usd']:+9.4f} | dNet={df['d_net_usd']:+9.4f} | dVL={df['d_vault_locked_usd']:+8.4f} | dMAE95={df['d_mae95_bps']:+6.1f} | dLiq={df['d_liq']:+d}"
             for df in d["differentials"]
         ]
         lines += ["", f"=== [4/4] POSICIONES ABIERTAS ({len(d['open_positions'])}) & VAULTS ==="]
         lines += [
-            f"{op['arm']:12s} {op['tier']:10s} {op['symbol']:12s} {op['side']:5s} | uPnL={op['upnl_usd']:+8.4f} ({op['upnl_pct_cap']:+5.2f}%Cap / {op['upnl_pct_price']:+5.2f}%Px / {op['upnl_roi_5x_pct']:+6.2f}%ROI5x) | DLiq={op['dist_liq_pct']}% MAE={op['mae_bps']:.1f}bp Fill={op['fill_ratio']*100:.1f}% | {op['prune_state']}"
+            f"{op['arm']:20s} {op['tier']:10s} {op['symbol']:12s} {op['side']:5s} | uPnL={op['upnl_usd']:+8.4f} ({op['upnl_pct_cap']:+5.2f}%Cap / {op['upnl_pct_price']:+5.2f}%Px / {op['upnl_roi_5x_pct']:+6.2f}%ROI5x) | DLiq={op['dist_liq_pct']}% MAE={op['mae_bps']:.1f}bp Fill={op['fill_ratio']*100:.1f}% | {op['prune_state']}"
             for op in d["open_positions"][:30]
         ]
         lines += [
-            f"VAULT {vh['short']:5s} ({vh['vault_dir']:13s}): trades={vh['trades_count']} events={vh['events_count']} reg={vh['regime_pulses']} pc={vh['post_close_count']} qa={vh['queue_abort_count']} sv={vh['slot_veto_count']} ss={vh['storm_shield_vetoes']} btc_u={vh['latest_btc_u_bps']:+.2f}bp mb={vh['files_mb']}"
+            f"VAULT {vh['short']:5s} ({vh['vault_dir']:20s}): trades={vh['trades_count']} events={vh['events_count']} reg={vh['regime_pulses']} pc={vh['post_close_count']} qa={vh['queue_abort_count']} sv={vh['slot_veto_count']} ss={vh['storm_shield_vetoes']} dd={vh['dir_drift_vetoes']} fdd500={vh['fast_dd_500bp_count']} btc_u={vh['latest_btc_u_bps']:+.2f}bp mb={vh['files_mb']}"
             for vh in d["vaults_health"]
         ]
         return "\n".join(lines) + "\n"

@@ -1,4 +1,4 @@
-use crate::domain::arms::common_layers::is_imbalance_veto_v13;
+use crate::domain::arms::common_layers::{is_imbalance_veto_v13_with_cap, V13_MAX_SAME_SIDE_SLOTS};
 use crate::domain::arms::{ArmSpec, EntryVeto, ExitMode, SymbolMask, TpPlacementMode};
 use crate::domain::signals::ablation_signals::{
     HAWKES_CRIT_ETA, MAX_SPREAD_BPS, MIN_SIGMA_60S_BPS,
@@ -91,6 +91,8 @@ pub struct M2SteroidsConfig {
     pub uses_treasury: bool,
     pub uses_pruning: bool,
     pub max_entry_sigma_60s_bps: Option<f64>,
+    pub max_total_slots: usize,
+    pub max_same_side_slots: usize,
 }
 
 impl M2SteroidsConfig {
@@ -110,6 +112,18 @@ impl M2SteroidsConfig {
             uses_treasury: true,
             uses_pruning: true,
             max_entry_sigma_60s_bps: None,
+            max_total_slots: MAX_TOTAL_SLOTS,
+            max_same_side_slots: V13_MAX_SAME_SIDE_SLOTS,
+        }
+    }
+
+    /// Overrides total and per-side slot caps while preserving `|N_L - N_S| <= 4` in `check_entry`.
+    #[must_use]
+    pub const fn with_slot_caps(self, max_total_slots: usize, max_same_side_slots: usize) -> Self {
+        Self {
+            max_total_slots,
+            max_same_side_slots,
+            ..self
         }
     }
 
@@ -220,7 +234,7 @@ impl M2SteroidsConfig {
         {
             return veto(VetoLayer::BtcGuard, false);
         }
-        if busy || n_long + n_short >= MAX_TOTAL_SLOTS {
+        if busy || n_long + n_short >= self.max_total_slots {
             return veto(VetoLayer::SlotCap, false);
         }
         let (same_side, opp_side) = if e.side == Side::Long {
@@ -229,7 +243,12 @@ impl M2SteroidsConfig {
             (n_short, n_long)
         };
         let side_imbalance = (same_side as isize) - (opp_side as isize);
-        if let Some(is_pen) = is_imbalance_veto_v13(e.score_3f.abs(), side_imbalance, same_side) {
+        if let Some(is_pen) = is_imbalance_veto_v13_with_cap(
+            e.score_3f.abs(),
+            side_imbalance,
+            same_side,
+            self.max_same_side_slots,
+        ) {
             return veto(VetoLayer::SlotCap, is_pen);
         }
         Ok(())

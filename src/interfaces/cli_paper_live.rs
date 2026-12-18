@@ -37,7 +37,7 @@ fn parse_args(args: &[String]) -> Result<PaperLiveConfig, DomainError> {
     let mut vault_dir: Option<PathBuf> = None;
     let mut max_secs: Option<u64> = None;
     let mut pulse_secs: u64 = 30;
-    let mut post_close_telemetry = true;
+    let mut post_close_telemetry = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -85,6 +85,7 @@ fn parse_args(args: &[String]) -> Result<PaperLiveConfig, DomainError> {
                     .map_err(|_| DomainError::Cli(format!("invalid --pulse-secs '{raw}'")))?;
             }
             "--no-post-close-telemetry" => post_close_telemetry = false,
+            "--post-close-telemetry" => post_close_telemetry = true,
             flag => {
                 return Err(DomainError::Cli(format!(
                     "unknown flag '{flag}' for paper-live-ablation"
@@ -155,10 +156,11 @@ pub fn run_paper_live_ablation(args: &[String]) -> Result<String, DomainError> {
             recv_ns,
             ref status,
             ref detail,
+            feeder_rss_kib,
             ..
         } = ev
         {
-            runner.record_feeder_status(recv_ns, status, detail)?;
+            runner.record_feeder_status_rss(recv_ns, status, detail, feeder_rss_kib)?;
         } else {
             let mut on_trade = |tr: &ClosedTradeRecord| -> Result<(), DomainError> {
                 if let Some(tw) = trades_writer.as_mut() {
@@ -204,9 +206,9 @@ fn format_summary(s: &AblationSummary, pulses: u64, summary_path: &Path) -> Stri
     let e8 = SCALE_E8 as f64;
     let mut lines = Vec::with_capacity(s.portfolios.len() + 2);
     lines.push(format!(
-        "VORTEX-ALFA {} | M_cum_ref={} | rtt_ms={:.2} | events={} | specs={} | bybit(book={},trade={},fund={}) | binance(bbo={},trade={}) | bad_lines={} | pulses={} | max_abs_drift_e8={}",
+        "VORTEX-5-EXPERIMENTAL {} | M_cum_v5={} | rtt_ms={:.2} | events={} | specs={} | bybit(book={},trade={},fund={}) | binance(bbo={},trade={}) | bad_lines={} | pulses={} | max_abs_drift_e8={}",
         s.classification,
-        s.m_cum_ref,
+        s.m_cum_v5,
         s.rtt_ms,
         s.events_total,
         s.specs_loaded,

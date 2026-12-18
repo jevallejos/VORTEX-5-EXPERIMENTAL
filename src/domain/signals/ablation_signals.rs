@@ -15,11 +15,9 @@ const OFI_NS: i64 = 2_000_000_000;
 const TFI_NS: i64 = 5_000_000_000;
 const BTC_NS: i64 = 10_000_000_000;
 type FlowQ = VecDeque<(i64, f64, f64)>;
+type VlRes = Result<(), VetoLayer>;
 fn fin(v: f64) -> f64 {
-    match v {
-        x if x.is_finite() => x,
-        _ => 0.0,
-    }
+    [0.0, v][usize::from(v.is_finite())]
 }
 fn mid(b: i64, a: i64) -> Option<f64> {
     (b > 0 && a >= b).then_some((b as f64 + a as f64) * 5e-9)
@@ -101,9 +99,9 @@ impl BtcGlobalOracleState {
     }
     fn push_mid(&mut self, ts: i64, m: Option<f64>, bybit: bool) {
         let Some(m) = m else { return };
-        if (!bybit && self.seen_bybit_book)
-            || (self.seen_bybit_book == bybit && self.mids.back().is_some_and(|b| ts < b.0))
-        {
+        let r = (!bybit && self.seen_bybit_book)
+            || (self.seen_bybit_book == bybit && self.mids.back().is_some_and(|b| ts < b.0));
+        if r {
             return;
         }
         let q = &mut self.mids;
@@ -112,11 +110,9 @@ impl BtcGlobalOracleState {
             q.pop_front();
         }
         let d = 50_000_000;
-        if q.back()
+        q.back()
             .is_some_and(|x| ts.div_euclid(d) == x.0.div_euclid(d))
-        {
-            q.pop_back();
-        }
+            .then(|| q.pop_back());
         (q.len() >= 256).then(|| q.pop_front());
         q.push_back((ts, m));
     }
@@ -145,6 +141,9 @@ pub struct SymbolMicroState {
     flows: [FlowQ; 3],
     mid_buckets_60s: VecDeque<(i64, f64)>,
     hawkes: CausalHawkesState,
+    ofi_10s_buckets: [(i64, f64, f64); 10],
+    last_mark_e8: i64,
+    last_index_e8: i64,
 }
 impl SymbolMicroState {
     fn u_bin(&mut self, ts: i64, bin_mid: Option<f64>) {
@@ -165,6 +164,7 @@ impl SymbolMicroState {
         let Some((bid, ask, bq, aq, m)) = l2_bbo(bids, asks) else {
             return;
         };
+        let sec = ts.div_euclid(1_000_000_000);
         if let Some((pb, pa, qb, qa)) = self.latest_bbo {
             let cks = |o, c: i64, p: i64| match o {
                 Ordering::Less => -(p as f64),
@@ -173,6 +173,10 @@ impl SymbolMicroState {
             };
             let dw = cks(bid.cmp(&pb), bq, qb) - cks(pa.cmp(&ask), aq, qa);
             pq(&mut self.flows[0], ts, OFI_NS, dw, dw.abs());
+            let b = &mut self.ofi_10s_buckets[(sec.rem_euclid(10)) as usize];
+            (b.0 != sec).then(|| *b = (sec, 0.0, 0.0));
+            dw.is_finite()
+                .then(|| (b.1, b.2) = (b.1 + dw, b.2 + dw.abs()));
         }
         let [bw, aw] = [bids, asks].map(|ls| {
             ls.iter()
@@ -182,7 +186,7 @@ impl SymbolMicroState {
         self.l2_geom = fin((bw - aw) / (bw + aw)).clamp(-1.0, 1.0);
         self.latest_bbo = Some((bid, ask, bq, aq));
         self.u_bin(ts, None);
-        let (sec, q) = (ts.div_euclid(1_000_000_000), &mut self.mid_buckets_60s);
+        let q = &mut self.mid_buckets_60s;
         if q.back().is_none_or(|b| sec >= b.0) {
             q.back().is_some_and(|b| b.0 == sec).then(|| q.pop_back());
             q.push_back((sec, m));
@@ -227,6 +231,26 @@ impl SymbolMicroState {
     pub fn hawkes_rho_at(&self, now_ns: i64) -> f64 {
         self.hawkes.snapshot_at(now_ns).0
     }
+    pub fn ofi_10s_at(&self, now_ns: i64) -> f64 {
+        let ns = now_ns.div_euclid(1_000_000_000);
+        let (n, d) = self
+            .ofi_10s_buckets
+            .iter()
+            .fold((0.0, 0.0), |(n, d), &(s, x, y)| {
+                [(n, d), (n + x, d + y)]
+                    [usize::from(s <= ns && ns.saturating_sub(s) < 10 && y > 0.0)]
+            });
+        fin(n / d).clamp(-1.0, 1.0)
+    }
+    pub fn last_basis_bps(&self) -> f32 {
+        let (m, i) = (self.last_mark_e8, self.last_index_e8);
+        let b = ((m as f64 - i as f64) / (i.max(1) as f64)) * BPS_PER_UNIT;
+        [0.0, b as f32][usize::from(m > 0 && i > 0 && b.is_finite() && (b as f32).is_finite())]
+    }
+    pub fn on_funding(&mut self, mark_px_e8: i64, index_px_e8: i64) {
+        self.last_mark_e8 = [self.last_mark_e8, mark_px_e8][usize::from(mark_px_e8 > 0)];
+        self.last_index_e8 = [self.last_index_e8, index_px_e8][usize::from(index_px_e8 > 0)];
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -265,6 +289,14 @@ impl SignalEngine {
             OracleTrade { side, qty_e8, .. } => (tr(&mut st.flows[2], ts, *side, *qty_e8), false).1,
             BookL2 { bids, asks, .. } => (st.on_bybit_book(ts, bids, asks), true).1,
             Trade { side, qty_e8, .. } => (st.on_bybit_trade(ts, *side, *qty_e8), true).1,
+            FundingTick {
+                mark_price_e8: m,
+                index_price_e8: i,
+                ..
+            } => {
+                st.on_funding(*m, *i);
+                false
+            }
             _ => false,
         };
         emit.then_some(())?;
@@ -298,14 +330,8 @@ impl SignalEngine {
     pub fn is_imbalance_penalty_veto(sig: &EntrySignal, n_long: usize, n_short: usize) -> bool {
         is_imbalance_penalty_veto(sig, n_long, n_short)
     }
-    pub fn check_anti_loss_entry(
-        &self,
-        e: &EntrySignal,
-        nl: usize,
-        ns: usize,
-        busy: bool,
-    ) -> Result<(), VetoLayer> {
-        check_anti_loss_layers(e, nl, ns, busy).map_err(|v| v.layer)
+    pub fn check_anti_loss_entry(&self, e: &EntrySignal, nl: usize, ns: usize, b: bool) -> VlRes {
+        check_anti_loss_layers(e, nl, ns, b).map_err(|v| v.layer)
     }
     pub fn symbol_state(&self, symbol: &str) -> Option<&SymbolMicroState> {
         self.states.get(symbol)

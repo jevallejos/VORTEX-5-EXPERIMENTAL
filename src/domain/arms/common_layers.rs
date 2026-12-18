@@ -20,17 +20,17 @@ pub const fn can_amend_resting_order(placed_ns: i64, now_ns: i64) -> bool {
     now_ns.saturating_sub(placed_ns) >= K_PERSIST_NS
 }
 
-/// V1.3 C01-fixed directional imbalance guard: loose `<= 5` side cap & `|N_L - N_S| <= 4`,
+/// V1.3 C01-fixed directional imbalance guard with parameterized same-side cap & `|N_L - N_S| <= 4`,
 /// plus convex score threshold anchored at `0.48` starting from `side_imbalance >= 3`.
 /// Returns `Some(true)` for score-imbalance penalty, `Some(false)` for hard loose cap, `None` if allowed.
 #[must_use]
-pub fn is_imbalance_veto_v13(
+pub fn is_imbalance_veto_v13_with_cap(
     score_abs: f64,
     side_imbalance: isize,
     same_side_count: usize,
+    max_same_side: usize,
 ) -> Option<bool> {
-    if same_side_count >= V13_MAX_SAME_SIDE_SLOTS
-        || side_imbalance.saturating_add(1) > V13_MAX_DIR_IMBALANCE
+    if same_side_count >= max_same_side || side_imbalance.saturating_add(1) > V13_MAX_DIR_IMBALANCE
     {
         return Some(false);
     }
@@ -42,6 +42,21 @@ pub fn is_imbalance_veto_v13(
         }
     }
     None
+}
+
+/// V1.3 C01-fixed directional imbalance guard with default `V13_MAX_SAME_SIDE_SLOTS` (`5`).
+#[must_use]
+pub fn is_imbalance_veto_v13(
+    score_abs: f64,
+    side_imbalance: isize,
+    same_side_count: usize,
+) -> Option<bool> {
+    is_imbalance_veto_v13_with_cap(
+        score_abs,
+        side_imbalance,
+        same_side_count,
+        V13_MAX_SAME_SIDE_SLOTS,
+    )
 }
 
 /// Convex portfolio imbalance penalty when adding to the dominant side (`|ic| >= 3`).

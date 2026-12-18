@@ -1,4 +1,4 @@
-"""Strict V4.2 HTTP API router, status cache, and offline HTML server for the Cycle-Flush & Fortress V3 observatory."""
+"""Strict V5 Sprint #01 HTTP API router, status cache, and offline HTML server (:8795)."""
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler
@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import (
-    E8, M_CUM_V4, T_CRIT_V4, V4_ARMS, V4_DEFAULT_TIERS, V4_TIERS,
+    E8, M_CUM_V5, T_CRIT_V5, V5_ARMS, V5_DEFAULT_TIERS, V5_TIERS,
     arm_badge_label, is_fortress_arm, universe_for_arm, vault_dir_for_arm,
 )
 from .klines_cache import KlinesCache
@@ -18,7 +18,7 @@ from .ui_matrix import render_matrix_html
 from .ui_templates import render_dashboard_html, render_legacy_html
 from .vault_store import VaultObservatoryStore
 
-_TIER_META_MAP = {t: (lbl, usd) for t, lbl, usd in V4_TIERS}
+_TIER_META_MAP = {t: (lbl, usd) for t, lbl, usd in V5_TIERS}
 
 
 def _json_bytes(obj: Any) -> bytes:
@@ -59,7 +59,7 @@ def _status_disk_sig(store: Any) -> tuple[tuple[int, int], ...]:
 
 
 def _enrich_status(raw: dict[str, Any]) -> dict[str, Any]:
-    """Return status payload enriched with V4.2 UI/API aliases and dynamic NxT heatmap without mutating input."""
+    """Return status payload enriched with V5 UI/API aliases and dynamic 7x4 heatmap without mutating input."""
     out = dict(raw)
     ports: list[dict[str, Any]] = []
     for p in raw.get("portfolios") or ():
@@ -76,6 +76,7 @@ def _enrich_status(raw: dict[str, Any]) -> dict[str, Any]:
         vb = row.get("vetoes") if isinstance(row.get("vetoes"), dict) else {}
         row.setdefault("vol_cap_vetoes", int(vb.get("vol_cap", 0) or 0))
         row.setdefault("storm_shield_vetoes", int(vb.get("storm_shield", 0) or 0))
+        row.setdefault("dir_drift_vetoes", int(vb.get("dir_drift", 0) or 0))
         act_l = int(row.get("active_longs", row.get("active_long", 0)) or 0)
         act_s = int(row.get("active_shorts", row.get("active_short", 0)) or 0)
         row["active_longs"] = act_l
@@ -86,20 +87,20 @@ def _enrich_status(raw: dict[str, Any]) -> dict[str, Any]:
     raw_active_arms = raw.get("active_arms")
     if raw_active_arms:
         arm_set = set(raw_active_arms)
-        active_arms = [a for a, *_ in V4_ARMS if a in arm_set] or [a for a, *_ in V4_ARMS]
+        active_arms = [a for a, *_ in V5_ARMS if a in arm_set] or [a for a, *_ in V5_ARMS]
     else:
         present = {str(p.get("arm") or "") for p in ports if p.get("arm")}
-        active_arms = [a for a, *_ in V4_ARMS if a in present] or [a for a, *_ in V4_ARMS]
+        active_arms = [a for a, *_ in V5_ARMS if a in present] or [a for a, *_ in V5_ARMS]
     active_arms_set = set(active_arms)
 
-    active_set = set(raw.get("active_tiers") or V4_DEFAULT_TIERS)
-    active_tiers = [t for t, _, _ in V4_TIERS if t in active_set] or list(V4_DEFAULT_TIERS)
+    active_set = set(raw.get("active_tiers") or V5_DEFAULT_TIERS)
+    active_tiers = [t for t, _, _ in V5_TIERS if t in active_set] or list(V5_DEFAULT_TIERS)
     by_key = {(p["arm"], p["tier"]): p for p in ports}
     ts_cands = [int(p.get("ts_ns") or 0) for p in ports]
     ts_cands.extend(int(v.get("latest_ts_ns") or 0) for v in (raw.get("vaults_health") or ()))
 
     heatmap: list[dict[str, Any]] = []
-    for arm, vdir, short, label, _, _, cyc_var in [row for row in V4_ARMS if row[0] in active_arms_set]:
+    for arm, vdir, short, label, _, _, cyc_var in [row for row in V5_ARMS if row[0] in active_arms_set]:
         cells = []
         for tier in active_tiers:
             _, usd = _TIER_META_MAP[tier]
@@ -120,7 +121,7 @@ def _enrich_status(raw: dict[str, Any]) -> dict[str, Any]:
                 "active_shorts": int(p.get("active_shorts", 0)),
                 "liquidations": int(p.get("liquidations", 0)),
                 "drift_e8": int(p.get("max_abs_drift_e8", 0)),
-                "cycle_state": str(p.get("cycle_state") or ("N/A (Ref)" if not cyc_var else "LOCKED_24H")),
+                "cycle_state": str(p.get("cycle_state") or "LOCKED_24H"),
                 "cycle_op_gain_usd": round(float(p.get("cycle_op_gain_usd", 0.0)), 4),
                 "liq_debt_usd": round(float(p.get("liq_debt_usd", 0.0)), 4),
                 "babies_spared": int(p.get("babies_spared", 0)),
@@ -129,6 +130,7 @@ def _enrich_status(raw: dict[str, Any]) -> dict[str, Any]:
                 "cycles_completed": int(p.get("cycles_completed", 0)),
                 "vol_cap_vetoes": int(p.get("vol_cap_vetoes", 0)),
                 "storm_shield_vetoes": int(p.get("storm_shield_vetoes", 0)),
+                "dir_drift_vetoes": int(p.get("dir_drift_vetoes", 0)),
                 "is_fortress": is_fortress_arm(arm),
                 "arm_badge": arm_badge_label(arm),
             })
@@ -138,12 +140,17 @@ def _enrich_status(raw: dict[str, Any]) -> dict[str, Any]:
             "arm_badge": arm_badge_label(arm), "cells": cells,
         })
 
+    m_cum = raw.get("m_cum", raw.get("m_cum_v5", raw.get("m_cum_ref", M_CUM_V5)))
+    t_crit = raw.get("t_crit", raw.get("t_crit_ref", T_CRIT_V5))
     out["portfolios"] = ports
     out["active_arms"] = active_arms
     out["active_tiers"] = active_tiers
     out["matrix_dims"] = {"arms": len(active_arms), "tiers": len(active_tiers), "portfolios": len(active_arms) * len(active_tiers)}
-    out["m_cum"] = raw.get("m_cum_ref", M_CUM_V4)
-    out["t_crit"] = raw.get("t_crit_ref", T_CRIT_V4)
+    out["m_cum"] = m_cum
+    out["m_cum_v5"] = m_cum
+    out["m_cum_ref"] = m_cum
+    out["t_crit"] = t_crit
+    out["t_crit_ref"] = t_crit
     out["server_health"] = raw.get("health", {})
     out["universes"] = {a: list(universe_for_arm(a)) for a in active_arms}
     out["arms_meta"] = [
@@ -153,7 +160,7 @@ def _enrich_status(raw: dict[str, Any]) -> dict[str, Any]:
             "is_fortress": is_fortress_arm(a), "arm_badge": arm_badge_label(a),
             "symbols": list(universe_for_arm(a)),
         }
-        for a, vd, sh, lb, tr, un, cv in V4_ARMS
+        for a, vd, sh, lb, tr, un, cv in V5_ARMS
         if a in active_arms_set
     ]
     out["tiers_meta"] = [
@@ -166,12 +173,15 @@ def _enrich_status(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_audit_json(raw: dict[str, Any]) -> dict[str, Any]:
+    m_cum = raw.get("m_cum", raw.get("m_cum_v5", raw.get("m_cum_ref", M_CUM_V5)))
+    t_crit = raw.get("t_crit", raw.get("t_crit_ref", T_CRIT_V5))
     return {
         "classification": raw.get("classification"),
-        "m_cum": raw.get("m_cum_ref", M_CUM_V4),
-        "t_crit": raw.get("t_crit_ref", T_CRIT_V4),
-        "m_cum_ref": raw.get("m_cum_ref", M_CUM_V4),
-        "t_crit_ref": raw.get("t_crit_ref", T_CRIT_V4),
+        "m_cum": m_cum,
+        "m_cum_v5": m_cum,
+        "m_cum_ref": m_cum,
+        "t_crit": t_crit,
+        "t_crit_ref": t_crit,
         "active_arms": raw.get("active_arms"),
         "active_tiers": raw.get("active_tiers"),
         "run_id": raw.get("run_id"),

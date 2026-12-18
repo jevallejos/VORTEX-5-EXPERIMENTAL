@@ -86,6 +86,10 @@ pub enum VaultEventRecord {
         arm: ArmId,
         status: String,
         detail: String,
+        #[serde(default)]
+        engine_rss_kib: u64,
+        #[serde(default)]
+        feeder_rss_kib: u64,
     },
     VaultSweep {
         ts_ns: i64,
@@ -230,14 +234,26 @@ impl VaultEventRecord {
     }
     #[must_use]
     pub fn feeder(ts_ns: i64, arm: ArmId, status: &str, detail: &str) -> Self {
+        Self::feeder_rss(ts_ns, arm, status, detail, 0, 0)
+    }
+    #[must_use]
+    pub fn feeder_rss(
+        ts_ns: i64,
+        arm: ArmId,
+        status: &str,
+        detail: &str,
+        engine_rss_kib: u64,
+        feeder_rss_kib: u64,
+    ) -> Self {
         Self::FeederStatus {
             ts_ns,
             arm,
             status: status.to_owned(),
             detail: detail.to_owned(),
+            engine_rss_kib,
+            feeder_rss_kib,
         }
     }
-
     pub fn from_sweep(arm: ArmId, tier: CapitalTier, ev: &TreasurySweepEvent) -> Self {
         Self::VaultSweep {
             ts_ns: ev.ts_ns,
@@ -250,7 +266,6 @@ impl VaultEventRecord {
             phase_after: ev.phase_after.as_str().to_string(),
         }
     }
-
     pub fn from_prune(arm: ArmId, tier: CapitalTier, ev: &PruneEvent) -> Self {
         Self::PruneAction {
             ts_ns: ev.ts_ns,
@@ -268,7 +283,6 @@ impl VaultEventRecord {
             sinking_fund_e8: ev.sinking_fund_e8,
         }
     }
-
     pub fn from_cycle_flush(arm: ArmId, tier: CapitalTier, ev: &CycleFlushEvent) -> Self {
         Self::CycleFlush {
             ts_ns: ev.ts_ns,
@@ -295,7 +309,6 @@ impl VaultEventRecord {
             drift_e8: ev.drift_e8,
         }
     }
-
     #[must_use]
     pub fn slot_veto(
         ts_ns: i64,

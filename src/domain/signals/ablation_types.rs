@@ -170,6 +170,10 @@ pub enum LiveEvent {
         symbol: String,
         bids: Vec<[i64; 2]>,
         asks: Vec<[i64; 2]>,
+        #[serde(default, deserialize_with = "de_i128")]
+        bid_l5_e8: i128,
+        #[serde(default, deserialize_with = "de_i128")]
+        ask_l5_e8: i128,
     },
     Trade {
         recv_ns: i64,
@@ -217,6 +221,8 @@ pub enum LiveEvent {
         status: String,
         #[serde(default)]
         detail: String,
+        #[serde(default)]
+        feeder_rss_kib: u64,
     },
 }
 

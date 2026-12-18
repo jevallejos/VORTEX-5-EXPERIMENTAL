@@ -14,9 +14,6 @@ use crate::domain::signals::ablation_types::LiveEvent;
 
 impl AblationRunner {
     pub(super) fn feed_vault_sensors(&mut self, ev: &LiveEvent, r: i64) {
-        let Some(v) = self.vaults.as_mut() else {
-            return;
-        };
         let sym = ev.symbol();
         let Some(si) = self.spec_reg.index_of(sym) else {
             return;
@@ -24,9 +21,24 @@ impl AblationRunner {
         let st = self.sig_eng.symbol_state(sym);
         let (sg, rho) = st.map_or((0.0, 0.0), |s| (s.sigma_60s_bps(), s.hawkes_rho_at(r)));
         match ev {
-            LiveEvent::BookL2 { bids, asks, .. } => {
+            LiveEvent::BookL2 {
+                bids,
+                asks,
+                bid_l5_e8,
+                ask_l5_e8,
+                ..
+            } => {
                 if let (Some(&[bp, bq]), Some(&[ap, aq])) = (bids.first(), asks.first()) {
-                    v.on_book_l2_sensor(si, r, (bp, bq), (ap, aq), sg, rho);
+                    if bp > 0 && ap >= bp {
+                        let mid128 = (i128::from(bp) + i128::from(ap)) / 2;
+                        self.dir_drift.observe_book(si, r, mid128);
+                    }
+                    self.flight_recorder
+                        .on_book_l2(si, r, (bp, bq), (ap, aq), sg, rho);
+                    if let Some(v) = self.vaults.as_mut() {
+                        let l5 = (*bid_l5_e8, *ask_l5_e8);
+                        v.on_book_l2_sensor_l5(si, r, (bp, bq), (ap, aq), l5, sg, rho);
+                    }
                 }
             }
             LiveEvent::Trade {
@@ -34,14 +46,27 @@ impl AblationRunner {
                 price_e8,
                 qty_e8,
                 ..
-            } => v.on_trade_sensor(si, r, *side, (*price_e8, *qty_e8), (sg, rho)),
+            } => {
+                self.dir_drift.flush_symbol_before(si, r);
+                self.flight_recorder
+                    .on_trade(si, r, *side, (*price_e8, *qty_e8), (sg, rho));
+                if let Some(v) = self.vaults.as_mut() {
+                    v.on_trade_sensor(si, r, *side, (*price_e8, *qty_e8), (sg, rho));
+                }
+            }
             LiveEvent::FundingTick {
                 funding_rate,
                 mark_price_e8,
                 index_price_e8,
                 ..
-            } => v.on_funding_sensor(si, r, *funding_rate, *mark_price_e8, *index_price_e8),
-            _ => {}
+            } => {
+                self.dir_drift.flush_symbol_before(si, r);
+                self.flight_recorder.on_funding_tick(si, r, *mark_price_e8);
+                if let Some(v) = self.vaults.as_mut() {
+                    v.on_funding_sensor(si, r, *funding_rate, *mark_price_e8, *index_price_e8);
+                }
+            }
+            _ => self.dir_drift.flush_symbol_before(si, r),
         }
     }
 
@@ -164,12 +189,17 @@ impl AblationRunner {
                     }
                     if let Some(v) = self.vaults.as_mut() {
                         v.on_near_liq_check(arm_idx, arm.ledger.tier, si, p, lp, ts.0)?;
+                        v.on_fast_dd_500bp_check(arm_idx, arm.ledger.tier, si, p, lp, ts.0)?;
                     }
                 }
                 if let Some(rec) = arm.check_isolated_liquidation(sym, lp, ts.0)? {
                     arm.on_closed(sym, rec, ts, &mut closed);
                     if arm.policy.cycle_flush_variant().is_some() {
                         arm.pruning.arm_emergency_cooldown(si, ts.0);
+                    }
+                } else if arm.policy.uses_cpe_combo_1hz() {
+                    if let Some(ring) = self.flight_recorder.ring_slice(si) {
+                        arm.maybe_trigger_cpe_1hz(sym, si, lp, ts, ring);
                     }
                 }
             }

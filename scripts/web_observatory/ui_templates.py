@@ -1,15 +1,15 @@
-"""Standalone offline HTML templates for / (5-tab V4.2 Cycle-Flush & Fortress V3 observatory) and /legacy."""
+"""Standalone offline HTML templates for / (5-tab V5 Sprint #01 observatory) and /legacy."""
 
 from __future__ import annotations
 
-from . import V4_ARMS, V4_DEFAULT_TIERS, V4_TIERS
+from . import V5_ARMS, V5_DEFAULT_TIERS, V5_TIERS
 from .ui_app_js import APP_JS, COMMON_JS, LEGACY_JS
 from .ui_charts_js import CHARTS_JS
 from .ui_styles import COMMON_CSS
 
-_TIER_LBL_MAP = {t: f"{lbl} ({t})" for t, lbl, _ in V4_TIERS}
-_DEFAULT_TIERS: tuple[tuple[str, str], ...] = tuple((t, _TIER_LBL_MAP[t]) for t in V4_DEFAULT_TIERS)
-_ARMS: tuple[tuple[str, str], ...] = tuple((a, f"{sh} - {a}") for a, _, sh, *_ in V4_ARMS)
+_TIER_LBL_MAP = {t: f"{lbl} ({t})" for t, lbl, _ in V5_TIERS}
+_DEFAULT_TIERS: tuple[tuple[str, str], ...] = tuple((t, _TIER_LBL_MAP[t]) for t in V5_DEFAULT_TIERS)
+_ARMS: tuple[tuple[str, str], ...] = tuple((a, f"{sh} - {a}") for a, _, sh, *_ in V5_ARMS)
 
 
 def _options(items: tuple[tuple[str, str], ...], default_val: str) -> str:
@@ -33,12 +33,11 @@ def _head(title: str) -> str:
 
 def _time_progress_bar() -> str:
     ticks = (
-        ("14.29%", "", "24h", "24h: Desbloqueo ciclos V1 / V3 Fortress (15%) y V2 (10%)"),
-        ("21.43%", "", "36h", "36h: Inicio rampa +1%/h en V1 / V3 Fortress"),
-        ("29.17%", " time-tick-49", "49h", "49h: Techo 35% alcanzado en V2"),
-        ("33.33%", " time-tick-56", "56h", "56h: Techo 35% alcanzado en V1 / V3 Fortress"),
-        ("42.86%", "", "72h", "72h: Corte OOS intermedio 72 h"),
-        ("100%", " time-tick-end", "168h", "168h: Cierre automatico EOF"),
+        ("20%", "", "24h", "24h: Desbloqueo ciclos V1+A2.4 (15%)"),
+        ("30%", "", "36h", "36h: Inicio rampa +1%/h en V1+A2.4"),
+        ("46.67%", " time-tick-56", "56h", "56h: Techo 35% alcanzado"),
+        ("60%", " time-tick-72", "72h Guillotina", "72h Guillotina: Corte OOS intermedio 72h"),
+        ("100%", " time-tick-end", "120h EOF", "120h EOF: Cierre automatico Sprint #01"),
     )
     tick_html = "".join(
         f'<span class="time-tick{cls}" style="left:{left}" title="{tip}">'
@@ -46,19 +45,19 @@ def _time_progress_bar() -> str:
         for left, cls, lbl, tip in ticks
     )
     return (
-        '<section class="time-panel" aria-label="Avance temporal piloto 168 horas">\n'
+        '<section class="time-panel" aria-label="Avance temporal Sprint #01 120 horas">\n'
         '  <div class="time-head">\n'
         '    <div class="time-title-row">\n'
-        '      <span class="time-title">AVANCE PILOTO 168H &bull; VORTEX-ALFA-4.2</span>\n'
+        '      <span class="time-title">AVANCE SPRINT #01 (120H / GUILLOTINA 72H) &bull; VORTEX-5-EXPERIMENTAL</span>\n'
         '      <span id="timeMilestone" class="badge b-warn" role="status" aria-live="polite">'
         'LOCKED_24H (esperando datos)</span>\n'
         '    </div>\n'
         '    <span id="timeBarTxt" class="time-txt">'
-        '0.00h / 168.0h (0.00%) | 0d 0h 0m | Restan 168.00h (7d 0h 0m) | Pulsos: 0</span>\n'
+        '0.00h / 120.0h (0.00%) | 0d 0h 0m | Restan 120.00h (5d 0h 0m) | Pulsos: 0</span>\n'
         '  </div>\n'
         '  <div id="timeBarTrack" class="time-track" role="progressbar" '
-        'aria-label="Avance temporal piloto 168 horas" aria-valuemin="0" '
-        'aria-valuemax="168" aria-valuenow="0" aria-valuetext="0.00h de 168.0h (0.00%)">\n'
+        'aria-label="Avance temporal Sprint #01 120 horas" aria-valuemin="0" '
+        'aria-valuemax="120" aria-valuenow="0" aria-valuetext="0.00h de 120.0h (0.00%)">\n'
         '    <div id="timeBarFill" class="time-fill" style="width:0%"></div>\n'
         f'    {tick_html}\n'
         '  </div>\n'
@@ -77,19 +76,19 @@ def _audit_box() -> str:
 
 
 def render_dashboard_html() -> str:
-    """Return full standalone offline HTML for the 5-tab V4.2 Cycle-Flush & Fortress V3 observatory (/)."""
+    """Return full standalone offline HTML for the 5-tab V5 Sprint #01 observatory (/)."""
     tier_opts = _options(_DEFAULT_TIERS, "Tier100")
-    arm_opts = _options(_ARMS, "M1CycleV1")
+    arm_opts = _options(_ARMS, "EXP_00_CTRL")
     n_arms = len(_ARMS)
     n_tiers = len(_DEFAULT_TIERS)
-    body = f"""{_head("VORTEX-ALFA-4.2 // Observatorio Forense de Ciclos (:8794)")}
+    body = f"""{_head("VORTEX-5-EXPERIMENTAL // Observatorio Sprint #01 (:8795)")}
 <header class="topbar">
   <div class="brand">
-    <h1>VORTEX-ALFA-4.2 // OBSERVATORIO FORENSE DE CICLOS :8794</h1>
+    <h1>VORTEX-5-EXPERIMENTAL // OBSERVATORIO SPRINT #01 :8795</h1>
     <div class="meta-row">
       <span id="stBadge" class="badge b-warn">WAITING</span>
       <span id="driftBadge" class="badge b-ok">DRIFT_E8: 0</span>
-      <span id="verBanner" class="badge b-info">VORTEX-ALFA-4.2 | M_cum=329 | t_crit=4.1705</span>
+      <span id="verBanner" class="badge b-info">VORTEX-5-EXPERIMENTAL | Sprint #01 (120h / Guillotina 72h) | M_cum_v5=6</span>
       <span id="metaLine">Conectando a /api/status...</span>
     </div>
   </div>
@@ -110,10 +109,10 @@ def render_dashboard_html() -> str:
 </header>
 {_time_progress_bar()}{_audit_box()}
 <main id="mainContent">
-  <div role="tablist" aria-label="Vistas del Observatorio Forense" class="tablist">
+  <div role="tablist" aria-label="Vistas del Observatorio Sprint #01" class="tablist">
     <button type="button" role="tab" id="t-tab1" aria-selected="true" tabindex="0" data-tab="tab1">1. Centro de Mando (<span id="tab1ArmCnt">{n_arms}</span> Brazos)</button>
     <button type="button" role="tab" id="t-tab2" aria-selected="false" tabindex="-1" data-tab="tab2">2. Velas OHLC y Posiciones</button>
-    <button type="button" role="tab" id="t-tab3" aria-selected="false" tabindex="-1" data-tab="tab3">3. Ciclos Flush, Tesoreria A+ y Poda</button>
+    <button type="button" role="tab" id="t-tab3" aria-selected="false" tabindex="-1" data-tab="tab3">3. Ciclos Flush, Tesoreria A+ y Vetos</button>
     <button type="button" role="tab" id="t-tab4" aria-selected="false" tabindex="-1" data-tab="tab4">4. Trades y Capacidad FIFO</button>
     <button type="button" role="tab" id="t-tab5" aria-selected="false" tabindex="-1" data-tab="tab5">5. Meta $100-&gt;$150 y Epistemica</button>
   </div>
@@ -123,7 +122,7 @@ def render_dashboard_html() -> str:
       <div class="sec-head" style="margin-bottom:0">
         <div>
           <h2>Matriz de Mando <span id="t1MatrixDim">{n_arms}&times;{n_tiers}</span> en Ventana Dedicada</h2>
-          <div class="sub">Vista fullscreen 100vw &times; 100vh en orden M1 &rarr; M3 &rarr; M4 con % Cap, VaultLocked, r%/&theta;% y vetos A2.4 StormShield</div>
+          <div class="sub">Vista fullscreen 100vw &times; 100vh en orden EXP_00 &rarr; EXP_06 (UNIVERSE_18) con % Cap, VaultLocked, r%/&theta;%, A2.4 y DirDrift 6h</div>
         </div>
         <button type="button" class="btn-matrix" onclick="openMatrixWindow()">Matriz de Mando ↗</button>
       </div>
@@ -136,12 +135,13 @@ def render_dashboard_html() -> str:
       <div tabindex="0" role="region" aria-label="Tabla comparativa de brazos por capital" class="table-wrap">
         <table>
           <thead><tr>
-            <th scope="col" class="l">Brazo</th><th scope="col" class="l">Variante</th><th scope="col">OpWallet ($)</th><th scope="col">VaultLocked ($)</th>
+            <th scope="col" class="l">Brazo</th><th scope="col" class="l">Experimento</th><th scope="col">OpWallet ($)</th><th scope="col">VaultLocked ($)</th>
             <th scope="col">uPnL ($ / % Cap)</th><th scope="col">E_total_MTM ($ / %)</th><th scope="col">Neto Realizado ($)</th>
             <th scope="col" title="|uPnL| / Neto Realizado cuando uPnL &lt; 0">uPnL / Neto</th>
             <th scope="col">Trades</th><th scope="col">WinRate</th><th scope="col">Liq</th>
             <th scope="col">Slots (L/S)</th><th scope="col" title="Vetos VolCap sigma&gt;120">VolCap</th>
-            <th scope="col" title="Vetos Fortress A2.4 StormShield">A2.4</th><th scope="col">Drift</th>
+            <th scope="col" title="Vetos Fortress A2.4 StormShield">A2.4</th>
+            <th scope="col" title="Vetos 6h Directional Drift">DirDrift</th><th scope="col">Drift</th>
           </tr></thead>
           <tbody id="armsBody"></tbody>
         </table>
@@ -165,12 +165,12 @@ def render_dashboard_html() -> str:
       </div>
     </div>
     <div class="card-sec">
-      <div class="sec-head"><h2>Diferenciales Causales (<span id="t1DiffCnt">12</span> Pares V4.2)</h2><span class="sub">Efecto marginal sobre el capital seleccionado (orden M1 &rarr; M3 &rarr; M4)</span></div>
-      <div class="grid-4" id="diffCards"></div>
+      <div class="sec-head"><h2>Diferenciales Causales (<span id="t1DiffCnt">6</span> Pares Sprint #01)</h2><span class="sub">Efecto marginal respecto a EXP_00_CTRL sobre el capital seleccionado</span></div>
+      <div class="grid-3" id="diffCards"></div>
     </div>
     <div class="card-sec">
       <div class="sec-head"><h2>Resumen Meta $100 &rarr; $150 (<span id="t1GoalCnt">{n_arms}</span> Brazos en Tier100)</h2><span class="sub">Clic en tarjeta para abrir Tab 5</span></div>
-      <div class="grid-5" id="goalStrip"></div>
+      <div class="grid-4" id="goalStrip"></div>
     </div>
   </section>
 
@@ -213,7 +213,7 @@ def render_dashboard_html() -> str:
 
   <section role="tabpanel" id="p-tab3" aria-labelledby="t-tab3" hidden>
     <div class="card-sec">
-      <div class="sec-head"><h2>Ciclos Cycle-Flush, Tesoreria Opcion A+ &amp; Poda Quirurgica</h2><span class="sub">Ciclos V1/V2/V3 Fortress o Sinking Fund Ref (B_mid 1.75% / B_max 3.50%, 0.0175 / 0.035)</span></div>
+      <div class="sec-head"><h2>Ciclos Cycle-Flush V1+A2.4, Tesoreria &amp; Vetos</h2><span class="sub">Telemetry Cycle-Flush, FifoCap, DirDrift 6h, StormShield A2.4</span></div>
       <div id="treasuryBox"></div>
     </div>
     <div class="card-sec">
@@ -280,13 +280,13 @@ def render_dashboard_html() -> str:
   <section role="tabpanel" id="p-tab5" aria-labelledby="t-tab5" hidden>
     <div class="card-sec">
       <div class="sec-head"><h2>Meta $100 &rarr; $150 (+50.00% en Tier100)</h2><span class="sub">E_total_MTM = OpWallet + uPnL + VaultLocked</span></div>
-      <div class="grid-5" id="goalCards"></div>
+      <div class="grid-4" id="goalCards"></div>
       <div class="chart-box"><canvas id="goalCanvas" class="chart sm" aria-label="Curvas E_total_MTM Tier100 vs meta $150"></canvas></div>
     </div>
     <div class="card-sec">
       <div class="sec-head"><h2>Auditoria Epistemica y Salud de Baules</h2><div id="auditMeta"></div></div>
       <div class="grid-3" id="epistemicSummary" style="margin-bottom:10px"></div>
-      <div class="grid-5" id="vaultsGrid"></div>
+      <div class="grid-4" id="vaultsGrid"></div>
       <div class="card"><div class="lbl">Telemetria de Host y Servicios</div><div id="srvHealthBox"></div></div>
     </div>
   </section>
@@ -301,15 +301,15 @@ def render_dashboard_html() -> str:
 def render_legacy_html() -> str:
     """Return full standalone offline HTML for the compact /legacy classic view."""
     tier_opts = _options(_DEFAULT_TIERS, "Tier100")
-    arm_opts = _options(_ARMS, "M1CycleV1")
-    body = f"""{_head("VORTEX-ALFA-4.2 // Vista Clasica /legacy")}
+    arm_opts = _options(_ARMS, "EXP_00_CTRL")
+    body = f"""{_head("VORTEX-5-EXPERIMENTAL // Vista Clasica /legacy")}
 <header class="topbar">
   <div class="brand">
-    <h1>VORTEX-ALFA-4.2 // VISTA CLASICA (/legacy)</h1>
+    <h1>VORTEX-5-EXPERIMENTAL // VISTA CLASICA (/legacy)</h1>
     <div class="meta-row">
       <span id="stBadge" class="badge b-warn">WAITING</span>
       <span id="driftBadge" class="badge b-ok">DRIFT_E8: 0</span>
-      <span id="verBanner" class="badge b-info">VORTEX-ALFA-4.2 | M_cum=329 | t_crit=4.1705</span>
+      <span id="verBanner" class="badge b-info">VORTEX-5-EXPERIMENTAL | Sprint #01 (120h / Guillotina 72h) | M_cum_v5=6</span>
       <span id="metaLine">Conectando a /api/status...</span>
     </div>
   </div>

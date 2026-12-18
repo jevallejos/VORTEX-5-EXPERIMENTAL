@@ -64,6 +64,8 @@ pub struct CycleLedgerMeta {
     pub compound_e8: i128,
     #[serde(default)]
     pub w_op_e8: Option<i128>,
+    #[serde(default)]
+    pub w_cap_e8: Option<i128>,
 }
 
 impl CycleLedgerMeta {
@@ -73,6 +75,7 @@ impl CycleLedgerMeta {
             vault_locked_e8: 0,
             compound_e8: 0,
             w_op_e8: Some(w0_e8),
+            w_cap_e8: None,
         }
     }
 }
@@ -114,6 +117,8 @@ pub struct CycleFlushTelemetry {
     pub limbo_hours: f64,
     pub vault_locked_e8: i128,
     pub w_op_e8: i128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w_cap_e8: Option<i128>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -260,14 +265,15 @@ pub fn ratio_within_theta_bps(red_close_cost_e8: i128, g_cycle_e8: i128, theta_b
     }
 }
 
-/// Settles cycle cashflows with debt recovery and strict HWM `NET_50_50` vault sweep.
+/// Settles cycle cashflows with debt recovery, HWM `NET_50_50` sweep, and optional operational cap.
 #[must_use]
-pub fn compute_cycle_settlement(
+pub fn compute_cycle_settlement_capped(
     w0_e8: i128,
     op_after_flush_e8: i128,
     cycle_op_gain_e8: i128,
     flush_realized_net_e8: i128,
     liq_debt_e8: i128,
+    w_cap_e8: Option<i128>,
 ) -> CycleSettlement {
     let actual_red_cost_e8 = flush_realized_net_e8.saturating_neg().max(0);
     let net_post_e8 = cycle_op_gain_e8.saturating_add(flush_realized_net_e8);
@@ -276,7 +282,13 @@ pub fn compute_cycle_settlement(
     let debt_paid_e8 = surplus_e8.min(debt_in);
     let liq_debt_after_e8 = debt_in.saturating_sub(debt_paid_e8);
     let rem_surplus_e8 = surplus_e8.saturating_sub(debt_paid_e8);
-    let raw_vault_e8 = rem_surplus_e8 / 2;
+    let base_vault_e8 = rem_surplus_e8 / 2;
+    let raw_vault_e8 = if let Some(cap) = w_cap_e8.filter(|&c| op_after_flush_e8 > c) {
+        let cap_sweep = rem_surplus_e8.min(op_after_flush_e8.saturating_sub(cap));
+        base_vault_e8.max(cap_sweep)
+    } else {
+        base_vault_e8
+    };
     let max_sweep_e8 = op_after_flush_e8.saturating_sub(w0_e8).max(0);
     let vault_transfer_e8 = raw_vault_e8.min(max_sweep_e8).max(0);
     let capital_retained_e8 = net_post_e8.saturating_sub(vault_transfer_e8);
@@ -289,4 +301,23 @@ pub fn compute_cycle_settlement(
         vault_transfer_e8,
         capital_retained_e8,
     }
+}
+
+/// Settles cycle cashflows with debt recovery and strict HWM `NET_50_50` vault sweep.
+#[must_use]
+pub fn compute_cycle_settlement(
+    w0_e8: i128,
+    op_after_flush_e8: i128,
+    cycle_op_gain_e8: i128,
+    flush_realized_net_e8: i128,
+    liq_debt_e8: i128,
+) -> CycleSettlement {
+    compute_cycle_settlement_capped(
+        w0_e8,
+        op_after_flush_e8,
+        cycle_op_gain_e8,
+        flush_realized_net_e8,
+        liq_debt_e8,
+        None,
+    )
 }

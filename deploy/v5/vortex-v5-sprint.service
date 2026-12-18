@@ -1,5 +1,5 @@
 [Unit]
-Description=VORTEX-ALFA-4.2 168h Cycle-Flush & Fortress V3 Ablation Engine (24 Symbols, 11 Arms, 4 Tiers = 44 Portfolios, 11 Vaults + market_1m.jsonl)
+Description=VORTEX-5-EXPERIMENTAL Sprint #01 120h Ablation Engine (19 Symbols m4, 7 Arms, 4 Tiers = 28 Portfolios, 7 Vaults + market_1m.jsonl)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,10 +7,10 @@ Wants=network-online.target
 Type=simple
 User=ubuntu
 Group=ubuntu
-WorkingDirectory=/home/ubuntu/vortex-alfa-4
+WorkingDirectory=/home/ubuntu/vortex-5-experimental
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/bin/bash /home/ubuntu/vortex-alfa-4/deploy/v4/run_v4_168h.sh
+ExecStart=/bin/bash /home/ubuntu/vortex-5-experimental/deploy/v5/run_v5_sprint.sh
 Nice=15
 IOSchedulingClass=idle
 MemoryHigh=640M
@@ -18,14 +18,14 @@ MemoryMax=1024M
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/home/ubuntu/vortex-alfa-4/data_local
+ReadWritePaths=/home/ubuntu/vortex-5-experimental/data_local
 Restart=no
 KillMode=mixed
 KillSignal=SIGINT
 TimeoutStopSec=30
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=vortex-alfa4-168h
+SyslogIdentifier=vortex-v5-sprint
 
 [Install]
 WantedBy=multi-user.target

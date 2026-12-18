@@ -1,12 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::application::ablation_post_close::MAX_TRACKED_SYMS;
-use crate::domain::arms::{
-    common_layers::{V13_MAX_DIR_IMBALANCE, V13_MAX_SAME_SIDE_SLOTS},
-    ArmPolicy, EntryVeto,
-};
+use crate::domain::arms::{ArmPolicy, EntryVeto};
 use crate::domain::signals::ablation_types::{
-    ArmId, CapitalTier, EntrySignal, VetoLayer, MAX_LONG_SLOTS, MAX_SHORT_SLOTS, MAX_TOTAL_SLOTS,
+    ArmId, CapitalTier, EntrySignal, VetoLayer, MAX_LONG_SLOTS, MAX_SHORT_SLOTS,
 };
 use crate::domain::types::Side;
 
@@ -81,15 +78,18 @@ pub fn classify_slot_veto(
         pol.uses_surgical_pruning_v13(),
     );
     let (same, opp) = ([ns, nl][usize::from(is_l)], [nl, ns][usize::from(is_l)]);
+    let max_tot = pol.max_total_slots();
     let max_s = if prune {
-        V13_MAX_SAME_SIDE_SLOTS
+        pol.max_same_side_slots()
     } else if is_l {
         MAX_LONG_SLOTS
     } else {
         MAX_SHORT_SLOTS
     };
-    let imb_cap = prune && (same as isize) - (opp as isize) + 1 > V13_MAX_DIR_IMBALANCE;
-    let veto_kind = if total >= MAX_TOTAL_SLOTS {
+    let imb_cap = prune
+        && (same as isize) - (opp as isize) + 1
+            > crate::domain::arms::common_layers::V13_MAX_DIR_IMBALANCE;
+    let veto_kind = if total >= max_tot {
         "slot_cap"
     } else if same >= max_s || imb_cap {
         "side_cap"

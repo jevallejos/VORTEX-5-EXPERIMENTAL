@@ -8,6 +8,7 @@ pub const BIT_HAS_NON_STUB: u8 = 1 << 0;
 pub const BIT_HAS_30M_SNAP: u8 = 1 << 1;
 pub const BIT_HAS_BE_TOUCH: u8 = 1 << 2;
 pub const BIT_NEAR_LIQ_10PCT: u8 = 1 << 3;
+pub const BIT_FAST_DD_500BP: u8 = 1 << 4;
 pub const THIRTY_MIN_NS: i64 = 1_800_000_000_000;
 pub const LADDER_SEC_UNSET: u32 = u32::MAX;
 pub const LADDER_REC_UNSET: i32 = i32::MIN;
@@ -250,6 +251,13 @@ impl TradeTrajectory5 {
     }
     pub fn mark_near_liq_10pct_fired(&mut self) {
         self.flags |= BIT_NEAR_LIQ_10PCT;
+    }
+    #[must_use]
+    pub const fn fast_dd_500bp_fired(&self) -> bool {
+        (self.flags & BIT_FAST_DD_500BP) != 0
+    }
+    pub fn mark_fast_dd_500bp_fired(&mut self) {
+        self.flags |= BIT_FAST_DD_500BP;
     }
 }
 

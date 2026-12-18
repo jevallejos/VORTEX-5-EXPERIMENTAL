@@ -153,7 +153,7 @@ class KlinesCache:
         query = urllib.parse.urlencode({"category": "linear", "symbol": sym, "interval": bybit_iv, "limit": limit})
         req = urllib.request.Request(
             f"https://api.bybit.com/v5/market/kline?{query}",
-            headers={"User-Agent": "VORTEX-ALFA-4.2/4.2"},
+            headers={"User-Agent": "VORTEX-5-EXPERIMENTAL/5.0"},
         )
         with urllib.request.urlopen(req, timeout=self.bybit_timeout_s) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))

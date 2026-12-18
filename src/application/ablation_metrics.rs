@@ -128,7 +128,8 @@ pub struct AblationPulse {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AblationSummary {
     pub classification: String,
-    pub m_cum_ref: usize,
+    #[serde(alias = "m_cum_ref")]
+    pub m_cum_v5: usize,
     pub rtt_ms: f64,
     pub events_total: u64,
     pub specs_loaded: usize,
@@ -141,29 +142,17 @@ pub struct AblationSummary {
     pub global_max_abs_drift_e8: i128,
     pub portfolios: Vec<ArmMetricsSnapshot>,
     #[serde(default)]
-    pub m1_v1_minus_m1_ref: Vec<(CapitalTier, DifferentialMetrics)>,
+    pub exp01_slots12_minus_ctrl: Vec<(CapitalTier, DifferentialMetrics)>,
     #[serde(default)]
-    pub m1_v2_minus_m1_ref: Vec<(CapitalTier, DifferentialMetrics)>,
+    pub exp02_e6cap4_minus_ctrl: Vec<(CapitalTier, DifferentialMetrics)>,
     #[serde(default)]
-    pub m1_fortress_v3_minus_m1_ref: Vec<(CapitalTier, DifferentialMetrics)>,
+    pub exp03_fifocap1k_minus_ctrl: Vec<(CapitalTier, DifferentialMetrics)>,
     #[serde(default)]
-    pub m1_fortress_v3_minus_m1_v1: Vec<(CapitalTier, DifferentialMetrics)>,
+    pub exp04_cpe1hz_minus_ctrl: Vec<(CapitalTier, DifferentialMetrics)>,
     #[serde(default)]
-    pub m3_v1_minus_m3_ref: Vec<(CapitalTier, DifferentialMetrics)>,
+    pub exp05_dirdrift_minus_ctrl: Vec<(CapitalTier, DifferentialMetrics)>,
     #[serde(default)]
-    pub m3_v2_minus_m3_ref: Vec<(CapitalTier, DifferentialMetrics)>,
-    #[serde(default)]
-    pub m4_v1_minus_m4_ref: Vec<(CapitalTier, DifferentialMetrics)>,
-    #[serde(default)]
-    pub m4_v2_minus_m4_ref: Vec<(CapitalTier, DifferentialMetrics)>,
-    #[serde(default)]
-    pub m4_fortress_v3_minus_m4_ref: Vec<(CapitalTier, DifferentialMetrics)>,
-    #[serde(default)]
-    pub m4_fortress_v3_minus_m4_v1: Vec<(CapitalTier, DifferentialMetrics)>,
-    #[serde(default)]
-    pub m1_ref_minus_m3_ref: Vec<(CapitalTier, DifferentialMetrics)>,
-    #[serde(default)]
-    pub m4_ref_minus_m3_ref: Vec<(CapitalTier, DifferentialMetrics)>,
+    pub exp06_heat_minus_ctrl: Vec<(CapitalTier, DifferentialMetrics)>,
 }
 
 pub fn build_arm_snapshot(
@@ -253,7 +242,8 @@ pub(crate) fn extract_tier_vault_fields(
         return (0, 0, t.target_clip_e8(), "None".into(), 0);
     };
     let comp = c.w_op_e8.saturating_sub(t.initial_wallet_e8()).max(0);
-    let clip = c.w_op_e8.saturating_mul(CLIP_NUM) / CLIP_DEN;
+    let base_w = c.w_cap_e8.map_or(c.w_op_e8, |cap| c.w_op_e8.min(cap));
+    let clip = base_w.saturating_mul(CLIP_NUM) / CLIP_DEN;
     (
         c.vault_locked_e8,
         comp,
@@ -299,7 +289,7 @@ pub fn diff_pair(
 #[must_use]
 pub fn build_ablation_summary(
     rtt_ms: f64,
-    m_cum_ref: usize,
+    m_cum_v5: usize,
     counters: (u64, usize, [u64; 5], u64),
     global_max_abs_drift_e8: i128,
     portfolios: Vec<ArmMetricsSnapshot>,
@@ -308,7 +298,7 @@ pub fn build_ablation_summary(
     let df = |a, b| diff_pair(&portfolios, a, b);
     AblationSummary {
         classification: "DIAGNOSTIC_ABLATION_ONLY".to_string(),
-        m_cum_ref,
+        m_cum_v5,
         rtt_ms,
         events_total,
         specs_loaded,
@@ -319,18 +309,12 @@ pub fn build_ablation_summary(
         binance_trade_events: counts[4],
         malformed_lines,
         global_max_abs_drift_e8,
-        m1_v1_minus_m1_ref: df(ArmId::M1CycleV1, ArmId::M1Ref),
-        m1_v2_minus_m1_ref: df(ArmId::M1CycleV2, ArmId::M1Ref),
-        m1_fortress_v3_minus_m1_ref: df(ArmId::M1FortressV3, ArmId::M1Ref),
-        m1_fortress_v3_minus_m1_v1: df(ArmId::M1FortressV3, ArmId::M1CycleV1),
-        m3_v1_minus_m3_ref: df(ArmId::M3CycleV1, ArmId::M3Ref),
-        m3_v2_minus_m3_ref: df(ArmId::M3CycleV2, ArmId::M3Ref),
-        m4_v1_minus_m4_ref: df(ArmId::M4CycleV1, ArmId::M4Ref),
-        m4_v2_minus_m4_ref: df(ArmId::M4CycleV2, ArmId::M4Ref),
-        m4_fortress_v3_minus_m4_ref: df(ArmId::M4FortressV3, ArmId::M4Ref),
-        m4_fortress_v3_minus_m4_v1: df(ArmId::M4FortressV3, ArmId::M4CycleV1),
-        m1_ref_minus_m3_ref: df(ArmId::M1Ref, ArmId::M3Ref),
-        m4_ref_minus_m3_ref: df(ArmId::M4Ref, ArmId::M3Ref),
+        exp01_slots12_minus_ctrl: df(ArmId::Exp01Slots12, ArmId::Exp00Ctrl),
+        exp02_e6cap4_minus_ctrl: df(ArmId::Exp02E6Cap4, ArmId::Exp00Ctrl),
+        exp03_fifocap1k_minus_ctrl: df(ArmId::Exp03Fifocap1k, ArmId::Exp00Ctrl),
+        exp04_cpe1hz_minus_ctrl: df(ArmId::Exp04Cpe1hz, ArmId::Exp00Ctrl),
+        exp05_dirdrift_minus_ctrl: df(ArmId::Exp05DirDrift, ArmId::Exp00Ctrl),
+        exp06_heat_minus_ctrl: df(ArmId::Exp06HeatHalfclip, ArmId::Exp00Ctrl),
         portfolios,
     }
 }

@@ -1,9 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::application::v5_s01_guards::{
+    evaluate_s01_entry_veto, submit_s01_entry, try_trigger_cpe_1hz, HeatHalfclipState,
+};
+use crate::application::v5_s01_sensors::apply_entry_fill_sensors;
 use crate::application::{
-    ablation_cycle_flush::*, ablation_fifo::*, ablation_hooks::*, ablation_ledger::*,
-    ablation_metrics::*, ablation_pruning::*, ablation_shield_veto::*, ablation_telemetry::*,
-    ablation_trade_traj::*,
+    ablation_cycle_flush::*, ablation_fifo::*, ablation_flight_recorder::*, ablation_hooks::*,
+    ablation_ledger::*, ablation_metrics::*, ablation_pruning::*,
+    ablation_shield_veto::EntryVetoOutcome, ablation_telemetry::*, ablation_trade_traj::*,
 };
 use crate::domain::arms::{ArmPolicy, SymbolMask, TpPlacementMode};
 use crate::domain::cycle_flush::CycleFlushEvent;
@@ -25,6 +29,8 @@ static EMPTY_SYMS: BTreeSet<String> = BTreeSet::new();
 pub(crate) struct ArmRuntime {
     pub(crate) policy: &'static dyn ArmPolicy,
     pub(crate) active_mask: SymbolMask,
+    pub(crate) extra6_mask: SymbolMask,
+    pub(crate) heat: HeatHalfclipState,
     pub(crate) ledger: PortfolioLedger,
     pub(crate) fifo: FifoDualClockEngine,
     pub(crate) mae: RingQuantileBuffer,
@@ -44,9 +50,12 @@ impl ArmRuntime {
         if policy.uses_treasury_option_a_plus() {
             ledger.enable_treasury(None);
         }
+        ledger.set_fifo_cap_e8(policy.fifo_cap_e8());
         Self {
             policy,
             active_mask: SymbolMask::EMPTY,
+            extra6_mask: SymbolMask::EMPTY,
+            heat: HeatHalfclipState::default(),
             ledger,
             fifo: FifoDualClockEngine::new(rtt_ms),
             mae: RingQuantileBuffer::new(),
@@ -64,18 +73,16 @@ impl ArmRuntime {
     pub(crate) fn note_ts(&mut self, ts_ns: i64) {
         self.last_ts_ns = self.last_ts_ns.max(ts_ns);
     }
-    fn is_flushing(&self, sym: &str) -> bool {
-        self.cycle_flush
-            .as_ref()
-            .is_some_and(|c| c.is_flushing_symbol(sym))
+    pub(crate) fn is_flushing(&self, sym: &str) -> bool {
+        let cf = self.cycle_flush.as_ref();
+        cf.is_some_and(|c| c.is_flushing_symbol(sym))
     }
 
     fn build_bundle(&mut self, rec: &LedgerClose) -> ClosedTradeBundle {
         self.mae.push(rec.mae_bps);
         self.hold.push(rec.hold_secs);
-        let rule = self
-            .pruning
-            .resolve_close_rule(&rec.record.symbol, rec.reason);
+        let (pr, rq) = (&mut self.pruning, &rec.record);
+        let rule = pr.resolve_close_rule(&rq.symbol, rec.reason);
         let tr = self.ledger.treasury_snapshot();
         let mut b = self.forensics.finalize_close(rec, tr, rule);
         let l = &self.ledger;
@@ -122,37 +129,33 @@ impl ArmRuntime {
         let (spm, books, sreg, sig_eng) = mkt;
         for f in fs {
             let (s, t, ts) = (&f.symbol, f.fill_recv_ns, (f.fill_recv_ns, ex_ns));
-            let f_bbo = books.get(s).copied();
-            let f_sg = sig_eng
-                .symbol_state(s)
-                .map_or(15.0, |st| st.sigma_60s_bps());
-            let prev = self.ledger.realized_net_e8()?;
+            let (f_bbo, prev) = (books.get(s).copied(), self.ledger.realized_net_e8()?);
+            let st_s = sig_eng.symbol_state(s);
+            let f_sg = st_s.map_or(15.0, |st| st.sigma_60s_bps());
             match f.intent {
                 Entry => {
                     let (sd, px, q, tk) = (f.side, f.price_e8, f.qty_e8, f.is_taker);
                     let first = !self.ledger.positions.contains_key(s);
-                    if first {
-                        *next_open_id = next_open_id.saturating_add(1);
-                    }
+                    *next_open_id = next_open_id.saturating_add(u64::from(first));
                     let oid = [0, *next_open_id][usize::from(first)];
                     self.ledger.apply_entry_fill(s, sd, px, q, tk, t)?;
                     on_ledger_fill(self.cycle_flush.as_mut(), &self.ledger, prev, None)?;
-                    self.pruning
-                        .on_entry_fill(s, first, &self.ledger, &mut self.taker_sent);
+                    let (pr, l, ts_s) = (&mut self.pruning, &self.ledger, &mut self.taker_sent);
+                    pr.on_entry_fill(s, first, l, ts_s);
                     self.forensics.on_entry_fill(s, t, first, oid);
                     if let Some(p) = self.ledger.positions.get_mut(s) {
+                        let st = sig_eng.symbol_state(s);
+                        apply_entry_fill_sensors(p, first, sd, q, f.queue_wait_ms, st, t);
                         update_pos_traj_on_fill(p, self.forensics.target_notional_e8(s), t);
                     }
                     if let Some(f_si) = sreg.index_of(s) {
                         self.markouts.push(f_si, t, sd, px);
                     }
-                    if let (false, Some(sp), Some(p)) = (
-                        self.is_flushing(s),
-                        spm.get(s),
-                        self.ledger.positions.get(s),
-                    ) {
-                        let rt = (&mut self.fifo, &mut self.green_tp, &mut self.forensics);
-                        place_entry_tp(self.policy, p, q, rt, (f_sg, f_bbo, Some(sp), ts));
+                    if !self.is_flushing(s) {
+                        if let (Some(sp), Some(p)) = (spm.get(s), self.ledger.positions.get(s)) {
+                            let rt = (&mut self.fifo, &mut self.green_tp, &mut self.forensics);
+                            place_entry_tp(self.policy, p, q, rt, (f_sg, f_bbo, Some(sp), ts));
+                        }
                     }
                 }
                 Exit { reason: r, .. } => {
@@ -211,6 +214,9 @@ impl ArmRuntime {
             (p.sprt.mfe_bps, p.sprt.mae_bps) = (p.sprt.mfe_bps.max(ret), p.sprt.mae_bps.min(ret));
             self.forensics.on_price_ret(sym, ret);
         }
+        if self.taker_sent.contains(sym) {
+            return;
+        }
         let (psd, q, ets, csd) = (p.side, p.qty_e8, p.entry_ts_ns, opp(p.side));
         if let Some(et) = p.escape_started_ns {
             let rsn = p.escape_reason.unwrap_or(SprtAbort);
@@ -247,11 +253,9 @@ impl ArmRuntime {
         books: &BboMap,
         specs: &SpecMap,
     ) -> Res<Option<CycleFlushEvent>> {
-        let Some(cf) = self.cycle_flush.as_mut() else {
-            return Ok(None);
-        };
+        let (cf_opt, l) = (self.cycle_flush.as_mut(), &mut self.ledger);
         let rt = (&mut self.fifo, &mut self.taker_sent, &mut self.green_tp);
-        cf.step(&mut self.ledger, rt, ts, books, specs)
+        cf_opt.map_or(Ok(None), |cf| cf.step(l, rt, ts, books, specs))
     }
     pub(crate) fn run_pruning(
         &mut self,
@@ -262,17 +266,10 @@ impl ArmRuntime {
         if !self.policy.uses_surgical_pruning_v13() {
             return Ok(Vec::new());
         }
-        let fl = self
-            .cycle_flush
-            .as_ref()
-            .map_or(&EMPTY_SYMS, |c| &c.flush_targets);
-        let rt = (
-            &mut self.fifo,
-            &mut self.green_tp,
-            &mut self.taker_sent,
-            &mut self.forensics,
-            &mut self.pruning,
-        );
+        let cf_ref = self.cycle_flush.as_ref();
+        let fl = cf_ref.map_or(&EMPTY_SYMS, |c| &c.flush_targets);
+        let (ff, gt, ts_s) = (&mut self.fifo, &mut self.green_tp, &mut self.taker_sent);
+        let rt = (ff, gt, ts_s, &mut self.forensics, &mut self.pruning);
         run_arm_pruning(self.policy, &self.ledger, rt, (sr, fl), (ts, books, specs))
     }
     pub(crate) fn cancel_stale_entries(&mut self, sym: &str, bbo: Bbo, ts: Ts) {
@@ -288,13 +285,28 @@ impl ArmRuntime {
     }
     pub(crate) fn snapshot(&self, books: &BboMap, z: Option<usize>) -> Res<ArmMetricsSnapshot> {
         let (lt, re) = (self.last_ts_ns, self.fifo.resting_entry_count());
-        let cf = self
-            .cycle_flush
-            .as_ref()
-            .map(|c| c.telemetry(&self.ledger, books, lt))
-            .transpose()?;
+        let cf = match self.cycle_flush.as_ref() {
+            Some(c) => Some(c.telemetry(&self.ledger, books, lt)?),
+            None => None,
+        };
         let qs = (&self.mae, &self.hold, &self.markouts);
         build_arm_snap_cf(&self.ledger, re, qs, (books, z), cf)
+    }
+    pub(crate) fn update_heat(&mut self, books: &BboMap) {
+        if self.policy.uses_heat_halfclip() {
+            self.heat.refresh(&self.ledger, books);
+        }
+    }
+    pub(crate) fn maybe_trigger_cpe_1hz(
+        &mut self,
+        sym: &str,
+        si: usize,
+        mark_px_e8: i64,
+        ts: Ts,
+        ring: &[FlightSample1s; FLIGHT_RING_SECS],
+    ) -> bool {
+        let _ = si;
+        try_trigger_cpe_1hz(self, sym, mark_px_e8, ts, ring)
     }
     pub(crate) fn try_entry_signal(
         &mut self,
@@ -302,9 +314,10 @@ impl ArmRuntime {
         s: &EntrySignal,
         sp: &InstrumentSpecE8,
         ts: Ts,
-        (sb, storm_on): (f64, bool),
+        gates: (f64, bool, bool),
+        mkt: (&SpecRegistry, &BboMap),
     ) -> Option<EntryVetoOutcome> {
-        let (pol, sym) = (self.policy, &s.symbol);
+        let (pol, sym, (sb, storm_on, dir_drift)) = (self.policy, &s.symbol, gates);
         let prune = pol.uses_surgical_pruning_v13();
         if !self.active_mask.contains(si)
             || self.ledger.positions.contains_key(sym)
@@ -314,35 +327,13 @@ impl ArmRuntime {
             return None;
         }
         let ((open, ol, os), (pl, ps, pm)) = (self.ledger.slot_counts(), entry_exp(&self.fifo));
-        let (nl, ns, l) = (ol + pl, os + ps, &mut self.ledger);
+        let (nl, ns) = (ol + pl, os + ps);
         let cool = prune && self.pruning.is_in_emergency_cooldown(si, ts.0);
-        let storm = storm_on && pol.uses_storm_shield_a24();
-        let sig_bad = |m: f64| !s.sigma_60s_bps.is_finite() || s.sigma_60s_bps > m;
-        let veto_vl = match pol.check_entry(s, nl, ns, cool) {
-            Err(v) if !(storm && v.layer == VetoLayer::SlotCap && !cool) => {
-                l.veto_breakdown.increment(v.layer);
-                l.veto_breakdown.imbalance_penalty += u64::from(v.is_imbalance_penalty);
-                return classify_entry_veto_err(pol, s, (nl, ns), cool, v);
-            }
-            _ if pol.max_entry_sigma_60s_bps().is_some_and(sig_bad) => Some(VetoLayer::VolCap),
-            _ if storm => Some(VetoLayer::StormShield),
-            _ => None,
-        };
-        if let Some(vl) = veto_vl {
-            l.veto_breakdown.increment(vl);
-            return classify_shield_veto(vl, s).map(EntryVetoOutcome::Shield);
+        let flags = (cool, storm_on && pol.uses_storm_shield_a24(), dir_drift, si);
+        if let Some(out) = evaluate_s01_entry_veto(self, s, (nl, ns), flags, mkt.0) {
+            return out;
         }
-        let (free, target_clip) = (l.free_wallet_e8(pm), l.effective_clip_e8());
-        let clip_ok = passes_min_entry_clip(free, target_clip, pol.min_entry_clip_ratio());
-        match compute_entry_order(s, sp, free, target_clip, clip_ok) {
-            None => {}
-            Some(Err(())) => l.skipped_min_notional_count += 1,
-            Some(Ok((px, q, ord_not))) => {
-                let _ = put_order(&mut self.fifo, &s.symbol, (s.side, px, q), None, ts);
-                let meta = ((nl as i64) - (ns as i64), open, ts.0, ord_not);
-                self.forensics.record_entry_micro(s, sp, sb, meta);
-            }
-        }
+        submit_s01_entry(self, s, sp, (ts, sb, mkt.1), (pm, nl, ns, open));
         None
     }
 }

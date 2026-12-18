@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::domain::arms::m2_steroids_core::M2SteroidsConfig;
-use crate::domain::arms::{ArmPolicy, ArmSpec, EntryVeto, SymbolMask};
-use crate::domain::signals::ablation_types::{ArmId, EntrySignal, ExitReason, QueueAbortReason};
-use crate::domain::types::Side;
+use crate::domain::signals::ablation_types::ExitReason;
 
 const SPRT_ABORT_BOUND: f64 = -2.20;
 const SPRT_UPPER_CAP: f64 = 2.20;
@@ -100,82 +97,5 @@ impl SprtTracker {
             return Some(ExitReason::SprtAbort);
         }
         None
-    }
-}
-
-/// V1.3.1 / V4 reference 12-pair arm (`M3_REF`): M2 Green Opt core + C01 fix + 3 V1.3 hooks + Option A+ + surgical pruning.
-pub struct M3RefPolicy;
-
-pub static M3_POLICY: M3RefPolicy = M3RefPolicy;
-
-const M3_CFG: M2SteroidsConfig = M2SteroidsConfig::standard_12(ArmId::M3Ref, "M3_REF");
-
-impl ArmPolicy for M3RefPolicy {
-    fn spec(&self) -> ArmSpec {
-        ArmSpec {
-            symbol_mask: SymbolMask::all_standard_12(),
-            ..M3_CFG.spec()
-        }
-    }
-
-    fn check_entry(
-        &self,
-        sig: &EntrySignal,
-        n_long: usize,
-        n_short: usize,
-        busy: bool,
-    ) -> Result<(), EntryVeto> {
-        M3_CFG.check_entry(sig, n_long, n_short, busy)
-    }
-
-    fn should_abort_queue(
-        &self,
-        side: Side,
-        q_ahead_e8: i64,
-        q_init_e8: i64,
-        ofi_l1: f64,
-        u_bps: f64,
-        bin_tfi_5s: f64,
-    ) -> Option<QueueAbortReason> {
-        M3_CFG.should_abort_queue(side, q_ahead_e8, q_init_e8, ofi_l1, u_bps, bin_tfi_5s)
-    }
-
-    fn resolve_tp_bps(&self, sigma_60s_bps: f64, existing_tp_bps: Option<f64>) -> Option<f64> {
-        M3_CFG.resolve_tp_bps(sigma_60s_bps, existing_tp_bps)
-    }
-
-    fn evaluate_active_exit(
-        &self,
-        _sprt: &mut SprtTracker,
-        _ret_bps: f64,
-        _sigma_60s_bps: f64,
-        _held_ns: i64,
-        _now_ns: i64,
-    ) -> Option<ExitReason> {
-        None
-    }
-
-    fn telemetry_sl_bps(&self, _sprt: &SprtTracker, _sigma_60s_bps: f64) -> Option<f64> {
-        None
-    }
-
-    fn funding_indexed_tp(&self) -> bool {
-        true
-    }
-
-    fn cancel_resting_entry_on_close(&self) -> bool {
-        true
-    }
-
-    fn min_entry_clip_ratio(&self) -> f64 {
-        M3_CFG.min_entry_clip_ratio
-    }
-
-    fn uses_treasury_option_a_plus(&self) -> bool {
-        M3_CFG.uses_treasury
-    }
-
-    fn uses_surgical_pruning_v13(&self) -> bool {
-        M3_CFG.uses_pruning
     }
 }

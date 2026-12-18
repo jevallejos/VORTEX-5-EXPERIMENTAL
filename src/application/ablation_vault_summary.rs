@@ -9,7 +9,10 @@ use crate::application::{
     ablation_metrics::*, ablation_policy::*, ablation_telemetry::*,
     ablation_vault::AblationVaultHub, ablation_vault_types::*,
 };
-use crate::domain::arms::{universes::build_mask_for_list, ArmPolicy};
+use crate::domain::arms::{
+    universes::{build_mask_for_list, EXTRA_6},
+    ArmPolicy,
+};
 use crate::domain::cycle_flush::CycleFlushTelemetry;
 use crate::domain::error::DomainError;
 use crate::domain::signals::{ablation_signals::SignalEngine, ablation_types::*};
@@ -285,6 +288,7 @@ pub(crate) fn sync_spec_masks(
             reg.register(sp);
             for a in arms {
                 a.active_mask = build_mask_for_list(reg.specs(), a.policy.allowed_symbols());
+                a.extra6_mask = build_mask_for_list(reg.specs(), &EXTRA_6);
             }
             if let Some(v) = vaults {
                 v.sync_masks(reg.specs(), reg.symbols(), policies);

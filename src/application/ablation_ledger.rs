@@ -97,14 +97,17 @@ impl PortfolioLedger {
         c_sub(g_f, self.cumulative_funding_e8, "rn2")
     }
     pub fn w_op_e8(&self) -> i128 {
-        let fb = self
-            .initial_wallet_e8
-            .saturating_add(self.cycle_meta.compound_e8);
-        let w = self.cycle_meta.w_op_e8.unwrap_or(fb);
+        let (cm, w0) = (&self.cycle_meta, self.initial_wallet_e8);
+        let w = cm.w_op_e8.unwrap_or(w0.saturating_add(cm.compound_e8));
         self.treasury.map_or(w, |t| t.w_op_e8())
     }
+    pub fn set_fifo_cap_e8(&mut self, cap: Option<i128>) {
+        self.cycle_meta.w_cap_e8 = cap;
+    }
     pub fn effective_clip_e8(&self) -> i128 {
-        self.w_op_e8().saturating_mul(CLIP_NUM) / CLIP_DEN
+        let w = self.w_op_e8();
+        let cap = self.cycle_meta.w_cap_e8.filter(|_| self.treasury.is_none());
+        cap.map_or(w, |c| w.min(c)).saturating_mul(CLIP_NUM) / CLIP_DEN
     }
     pub fn apply_cycle_vault_transfer(&mut self, amt: i128) -> Res<()> {
         if amt > 0 {
@@ -141,10 +144,8 @@ impl PortfolioLedger {
             return Ok(None);
         }
         let upnl = self.compute_unrealized_mtm_e8(books)?;
-        let ev = self
-            .treasury
-            .as_mut()
-            .and_then(|tr| tr.try_sweep_vault(self.wallet_e8, upnl, ts));
+        let (w, tr_opt) = (self.wallet_e8, self.treasury.as_mut());
+        let ev = tr_opt.and_then(|tr| tr.try_sweep_vault(w, upnl, ts));
         if let Some(sw) = ev {
             self.wallet_e8 = c_sub(self.wallet_e8, sw.amount_e8, "sweep_w")?;
             self.update_max_drift()?;
@@ -189,16 +190,12 @@ impl PortfolioLedger {
             .fold(0, |a, p| a.saturating_add(p.margin_e8))
     }
     pub fn free_wallet_e8(&self, pending_entry_margin_e8: i128) -> i128 {
-        self.wallet_e8
-            .saturating_sub(self.locked_margin_e8())
-            .saturating_sub(pending_entry_margin_e8)
+        let w = self.wallet_e8.saturating_sub(self.locked_margin_e8());
+        w.saturating_sub(pending_entry_margin_e8)
     }
     pub fn slot_counts(&self) -> (usize, usize, usize) {
-        let l = self
-            .positions
-            .values()
-            .filter(|p| p.side == Side::Long)
-            .count();
+        let ps = self.positions.values();
+        let l = ps.filter(|p| p.side == Side::Long).count();
         (self.positions.len(), l, self.positions.len() - l)
     }
     pub fn apply_entry_fill(
@@ -221,15 +218,10 @@ impl PortfolioLedger {
                 return Err(DomainError::InvalidStatParam("entry_side_mismatch"));
             }
             let nq = p.qty_e8.checked_add(q).ok_or_else(|| ov("qty"))?;
-            let (epx, pq, q128) = (
-                i128::from(p.entry_px_e8),
-                i128::from(p.qty_e8),
-                i128::from(q),
-            );
-            let sum = c_add(epx * pq, i128::from(px) * q128, "avg_px")?;
+            let (epx, pq) = (i128::from(p.entry_px_e8), i128::from(p.qty_e8));
+            let sum = c_add(epx * pq, i128::from(px) * i128::from(q), "avg_px")?;
             p.entry_px_e8 = (sum / i128::from(nq)).clamp(1, i128::from(i64::MAX)) as i64;
-            p.qty_e8 = nq;
-            p.margin_e8 = c_add(p.margin_e8, margin, "pos_margin")?;
+            (p.qty_e8, p.margin_e8) = (nq, c_add(p.margin_e8, margin, "pos_margin")?);
             p.entry_fees_e8 = c_add(p.entry_fees_e8, fee, "pos_entry_fees")?;
         } else {
             let (_, ol, os) = self.slot_counts();
@@ -260,23 +252,20 @@ impl PortfolioLedger {
         let worst = [p.sprt.mae_bps, p.sprt.mae_bps.min(xret)][usize::from(xret.is_finite())];
         if actual == p.qty_e8 {
             self.positions.remove(s);
-            return self
-                .close_position(p, (xpx, gross, fee), (worst, ts, rsn))
-                .map(Some);
+            let end = (worst, ts, rsn);
+            return self.close_position(p, (xpx, gross, fee), end).map(Some);
         }
         let sc = |v: i128| (v * i128::from(actual)) / i128::from(p.qty_e8);
         let (rm, ref_e, rfn) = (sc(p.margin_e8), sc(p.entry_fees_e8), sc(p.funding_cost_e8));
         let fill_net = self.apply_exit_accounting(gross, fee, ref_e, rfn)?;
         if let Some(pos) = self.positions.get_mut(s) {
-            pos.qty_e8 -= actual;
-            pos.margin_e8 -= rm;
-            pos.entry_fees_e8 -= ref_e;
+            (pos.qty_e8, pos.margin_e8) = (pos.qty_e8 - actual, pos.margin_e8 - rm);
+            (pos.entry_fees_e8, pos.sprt.mae_bps) = (pos.entry_fees_e8 - ref_e, worst);
             pos.funding_cost_e8 -= rfn;
             pos.accumulated_realized_net_e8 =
                 c_add(pos.accumulated_realized_net_e8, fill_net, "pos_acc_net")?;
-            let arr = [gross, ref_e, fee, rfn];
-            pos.partial_exit.record_partial(xpx, actual, arr)?;
-            pos.sprt.mae_bps = worst;
+            let (pe, arr) = (&mut pos.partial_exit, [gross, ref_e, fee, rfn]);
+            pe.record_partial(xpx, actual, arr)?;
         }
         Ok(None)
     }
@@ -328,9 +317,7 @@ impl PortfolioLedger {
         for sym in syms {
             if let Some(p) = self.positions.get(&sym) {
                 let (px, q, eof) = (bbo_px(books, p), p.qty_e8, ExitReason::EndOfStreamMtm);
-                if let Some(r) = self.apply_exit_fill(&sym, px, q, true, ts, eof)? {
-                    recs.push(r);
-                }
+                recs.extend(self.apply_exit_fill(&sym, px, q, true, ts, eof)?);
             }
         }
         Ok(recs)

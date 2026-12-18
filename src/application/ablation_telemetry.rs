@@ -3,7 +3,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::application::{
-    ablation_fifo::*, ablation_ledger::*, ablation_policy::*, ablation_trade_traj::TradeTrajectory5,
+    ablation_fifo::*,
+    ablation_ledger::*,
+    ablation_policy::*,
+    ablation_trade_traj::TradeTrajectory5,
+    v5_s01_sensors::{EntryMicroSnap, QueueFillRealism},
 };
 use crate::domain::arms::{ArmPolicy, TpPlacementMode};
 use crate::domain::error::DomainError;
@@ -29,6 +33,10 @@ pub struct OpenPosition {
     pub partial_exit: PartialExitAccum,
     #[serde(default)]
     pub traj: TradeTrajectory5,
+    #[serde(default)]
+    pub entry_snap: EntryMicroSnap,
+    #[serde(default)]
+    pub queue_realism: QueueFillRealism,
 }
 
 impl OpenPosition {
@@ -49,6 +57,8 @@ impl OpenPosition {
             escape_reason: None,
             partial_exit: PartialExitAccum::default(),
             traj: TradeTrajectory5::default(),
+            entry_snap: EntryMicroSnap::default(),
+            queue_realism: QueueFillRealism::default(),
         }
     }
 }
@@ -111,6 +121,10 @@ pub struct ClosedTradeRecord {
     pub sec_to_mae_1500_bp: Option<u32>,
     #[serde(default)]
     pub best_recovery_after_500bp_bps: Option<i32>,
+    #[serde(flatten, default)]
+    pub entry_snap: EntryMicroSnap,
+    #[serde(flatten, default)]
+    pub queue_realism: QueueFillRealism,
 }
 
 impl ClosedTradeRecord {
@@ -202,22 +216,9 @@ pub fn build_ledger_close(
     } else {
         0.0
     };
-    let best = if p.sprt.mfe_bps.is_finite() {
-        p.sprt.mfe_bps
-    } else {
-        0.0
-    };
-    let mfe_bps = if xret.is_finite() {
-        best.max(xret)
-    } else {
-        best
-    }
-    .max(0.0);
-    let mae_bps = if worst_mae.is_finite() {
-        (-worst_mae).max(0.0)
-    } else {
-        0.0
-    };
+    let best = [0.0, p.sprt.mfe_bps][usize::from(p.sprt.mfe_bps.is_finite())];
+    let mfe_bps = [best, best.max(xret)][usize::from(xret.is_finite())].max(0.0);
+    let mae_bps = [0.0, (-worst_mae).max(0.0)][usize::from(worst_mae.is_finite())];
     Ok(LedgerClose {
         net_pnl_e8: net_e8,
         mae_bps,
@@ -255,6 +256,8 @@ pub fn build_ledger_close(
             sec_to_mae_945_bp: p.traj.sec_to_mae_945_bp(),
             sec_to_mae_1500_bp: p.traj.sec_to_mae_1500_bp(),
             best_recovery_after_500bp_bps: p.traj.best_recovery_after_500bp_bps(),
+            entry_snap: p.entry_snap,
+            queue_realism: p.queue_realism,
         },
     })
 }

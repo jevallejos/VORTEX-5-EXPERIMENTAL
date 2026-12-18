@@ -6,6 +6,7 @@ use crate::application::ablation_metrics::extract_tier_vault_fields;
 pub use crate::application::ablation_shield_veto::{classify_slot_veto, SlotVetoInfo};
 pub use crate::application::ablation_vault_events::*;
 pub use crate::application::ablation_vault_summary::*;
+use crate::application::v5_s01_sensors::{EntryMicroSnap, QueueFillRealism};
 use crate::domain::cycle_flush::CycleFlushTelemetry;
 use crate::domain::signals::ablation_types::*;
 use crate::domain::treasury::TreasurySnapshot;
@@ -87,6 +88,10 @@ pub struct VaultTradeRecord {
     pub sec_to_mae_1500_bp: Option<u32>,
     #[serde(default)]
     pub best_recovery_after_500bp_bps: Option<i32>,
+    #[serde(flatten, default)]
+    pub entry_snap: EntryMicroSnap,
+    #[serde(flatten, default)]
+    pub queue_realism: QueueFillRealism,
 }
 
 impl VaultTradeRecord {
@@ -163,6 +168,8 @@ impl VaultTradeRecord {
             sec_to_mae_945_bp: r.sec_to_mae_945_bp,
             sec_to_mae_1500_bp: r.sec_to_mae_1500_bp,
             best_recovery_after_500bp_bps: r.best_recovery_after_500bp_bps,
+            entry_snap: r.entry_snap,
+            queue_realism: r.queue_realism,
         }
     }
 }

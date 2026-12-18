@@ -6,16 +6,17 @@ pub use crate::application::ablation_metrics::{
 };
 pub use crate::application::ablation_telemetry::{ClosedTradeRecord, OpenPositionView};
 use crate::application::{
-    ablation_forensics::SpecRegistry, ablation_hooks::*, ablation_metrics::*, ablation_policy::*,
-    ablation_storm_shield::StormShieldTracker, ablation_vault::AblationVaultHub,
-    ablation_vault_summary::*,
+    ablation_flight_recorder::FlightRecorder, ablation_forensics::SpecRegistry, ablation_hooks::*,
+    ablation_metrics::*, ablation_policy::*, ablation_storm_shield::StormShieldTracker,
+    ablation_vault::AblationVaultHub, ablation_vault_summary::*, v5_s01_guards::DirDrift6hTracker,
+    v5_s01_sensors::read_engine_rss_kib,
 };
 use crate::domain::arms::{active_arm_registry, universes::ORACLE_SYMBOL, ArmPolicy};
 use crate::domain::error::DomainError;
 use crate::domain::signals::ablation_signals::SignalEngine;
 use crate::domain::signals::ablation_types::{CapitalTier, LiveEvent};
 
-pub const M_CUM_REF: usize = 329;
+pub const M_CUM_V5: usize = 6;
 
 pub struct AblationRunner {
     rtt_ms: f64,
@@ -31,6 +32,8 @@ pub struct AblationRunner {
     bin_spread_bps: BTreeMap<String, f64>,
     pub(super) sig_eng: SignalEngine,
     pub(super) storm_shield: StormShieldTracker,
+    pub(super) flight_recorder: FlightRecorder,
+    pub(super) dir_drift: DirDrift6hTracker,
     pub(super) policies: Vec<&'static dyn ArmPolicy>,
     pub(super) tiers: Vec<CapitalTier>,
     pub(super) arms: Vec<ArmRuntime>,
@@ -88,6 +91,8 @@ impl AblationRunner {
             bin_spread_bps,
             sig_eng: SignalEngine::new(),
             storm_shield: StormShieldTracker::new(),
+            flight_recorder: FlightRecorder::new(),
+            dir_drift: DirDrift6hTracker::new(),
             next_open_tid: vec![0; policies.len()],
             policies,
             tiers: tier_list,
@@ -98,7 +103,7 @@ impl AblationRunner {
     }
 
     pub fn enable_vaults(&mut self, vault_dir: &Path) -> Result<(), DomainError> {
-        self.enable_vaults_with_options(vault_dir, true)
+        self.enable_vaults_with_options(vault_dir, false)
     }
 
     pub fn enable_vaults_with_options(
@@ -129,10 +134,21 @@ impl AblationRunner {
     }
 
     pub fn record_feeder_status(&mut self, ts: i64, st: &str, dt: &str) -> Result<(), DomainError> {
+        self.record_feeder_status_rss(ts, st, dt, 0)
+    }
+
+    pub fn record_feeder_status_rss(
+        &mut self,
+        ts: i64,
+        st: &str,
+        dt: &str,
+        feeder_rss_kib: u64,
+    ) -> Result<(), DomainError> {
         self.last_recv_ns = self.last_recv_ns.max(ts);
-        self.vaults
-            .as_mut()
-            .map_or(Ok(()), |v| v.on_feeder_status(ts, st, dt))
+        let eng_rss = read_engine_rss_kib();
+        self.vaults.as_mut().map_or(Ok(()), |v| {
+            v.on_feeder_status_rss(ts, st, dt, eng_rss, feeder_rss_kib)
+        })
     }
 
     pub fn process_event(&mut self, ev: &LiveEvent) -> Result<Option<AblationPulse>, DomainError> {
@@ -151,10 +167,13 @@ impl AblationRunner {
             recv_ns: r,
             status: st,
             detail: dt,
+            feeder_rss_kib: rss,
             ..
         } = ev
         {
-            return self.record_feeder_status(*r, st, dt).map(|()| None);
+            return self
+                .record_feeder_status_rss(*r, st, dt, *rss)
+                .map(|()| None);
         }
         self.events_total += 1;
         let r = ev.recv_ns();
@@ -187,14 +206,21 @@ impl AblationRunner {
         }
         let storm_on = si_opt.is_some_and(|si| self.storm_shield.is_active(si));
         let medians = si_opt.map_or((0.0, 0.0), |si| self.storm_shield.current_medians(si));
-        let (a, s, bs) = (&mut self.arms, &self.specs, &self.bin_spread_bps);
+        let ctx = (
+            self.tiers.len().max(1),
+            storm_on,
+            medians,
+            &self.dir_drift,
+            &self.spec_reg,
+            &self.books,
+        );
         dispatch_entry_signal(
-            a,
+            &mut self.arms,
             (sig_opt, si_opt),
-            (s, bs),
+            (&self.specs, &self.bin_spread_bps),
             (r, ex),
             self.vaults.as_mut(),
-            (self.tiers.len().max(1), storm_on, medians),
+            ctx,
         )?;
         if self.pulse_ns > 0 && r > 0 {
             let tgt = *self
@@ -209,6 +235,7 @@ impl AblationRunner {
 
     fn emit_pulse(&mut self, r: i64) -> Result<AblationPulse, DomainError> {
         self.storm_shield.flush_closed_before(r);
+        self.dir_drift.flush_closed_before(r);
         self.next_pulse_ns = Some(r.saturating_add(self.pulse_ns));
         let n_tiers = self.tiers.len().max(1);
         for (idx, a) in self.arms.iter_mut().enumerate() {
@@ -283,7 +310,7 @@ impl AblationRunner {
             self.counts,
             malformed_lines,
         );
-        let summary = build_ablation_summary(self.rtt_ms, M_CUM_REF, c, g_drift, portfolios);
+        let summary = build_ablation_summary(self.rtt_ms, M_CUM_V5, c, g_drift, portfolios);
         let tr_snaps = collect_treasury_snaps(&self.arms);
         if let Some(v) = self.vaults.take() {
             v.finish(&summary, self.last_recv_ns, &tr_snaps)?;

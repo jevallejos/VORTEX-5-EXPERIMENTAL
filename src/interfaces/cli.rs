@@ -94,7 +94,7 @@ fn usage_text() -> String {
     concat!(
         "Usage:\n",
         "  vortex-alfa chassis-info [--out <info.json>]\n",
-        "  vortex-alfa paper-live-ablation --input <-|file.ndjson> --rtt-ms <f64> --out-jsonl <path> --summary-json <path> [--trades-jsonl <path>] [--tiers <csv>] [--vault-dir <dir>] [--max-secs <u64>] [--pulse-secs <u64>] [--no-post-close-telemetry]\n",
+        "  vortex-alfa paper-live-ablation --input <-|file.ndjson> --rtt-ms <f64> --out-jsonl <path> --summary-json <path> [--trades-jsonl <path>] [--tiers <csv>] [--vault-dir <dir>] [--max-secs <u64>] [--pulse-secs <u64>] [--no-post-close-telemetry|--post-close-telemetry]\n",
         "  vortex-alfa help",
     )
     .to_string()

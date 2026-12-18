@@ -20,16 +20,20 @@ fn calc_basis_bps(mark_e8: i128, index_e8: i128) -> Option<f32> {
     let b = ((mark_e8 - index_e8).abs() as f64 * 10_000.0 / index_e8 as f64) as f32;
     b.is_finite().then_some(b)
 }
+fn upd_min(cur: &mut i128, flags: &mut u8, bit: u8, val: i128) -> bool {
+    if val <= 0 {
+        return false;
+    }
+    *cur = [val, (*cur).min(val)][usize::from((*flags & bit) != 0)];
+    *flags |= bit;
+    true
+}
 fn upd_side(s: &mut MarketBar1mSlot, bid: i128, ask: i128, lb: &mut i128, la: &mut i128) {
-    for (val, min_v, bit, last) in [
-        (bid, &mut s.min_bid_l1_e8, BIT_HAS_BID_L1, lb),
-        (ask, &mut s.min_ask_l1_e8, BIT_HAS_ASK_L1, la),
-    ] {
-        if val > 0 {
-            *min_v = [val, (*min_v).min(val)][usize::from((s.flags & bit) != 0)];
-            s.flags |= bit;
-            *last = val;
-        }
+    if upd_min(&mut s.min_bid_l1_e8, &mut s.flags, BIT_HAS_BID_L1, bid) {
+        *lb = bid;
+    }
+    if upd_min(&mut s.min_ask_l1_e8, &mut s.flags, BIT_HAS_ASK_L1, ask) {
+        *la = ask;
     }
 }
 fn pick_pos(slot_v: i128, last_v: i128) -> Option<i128> {
@@ -86,7 +90,17 @@ impl MarketBar1mTracker {
         }
     }
 
-    pub fn on_book_l2(&mut self, si: usize, (bp, bq): (i64, i64), (ap, aq): (i64, i64)) {
+    pub fn on_book_l2(&mut self, si: usize, bid: (i64, i64), ask: (i64, i64)) {
+        self.on_book_l2_with_l5(si, bid, ask, (0, 0));
+    }
+
+    pub fn on_book_l2_with_l5(
+        &mut self,
+        si: usize,
+        (bp, bq): (i64, i64),
+        (ap, aq): (i64, i64),
+        (bid_l5, ask_l5): (i128, i128),
+    ) {
         if si >= MAX_TRACKED_SYMS || bp <= 0 || ap <= 0 {
             return;
         }
@@ -118,6 +132,8 @@ impl MarketBar1mTracker {
             &mut self.last_bid_l1_e8[si],
             &mut self.last_ask_l1_e8[si],
         );
+        _ = upd_min(&mut s.min_bid_l5_e8, &mut s.flags, BIT_HAS_BID_L5, bid_l5);
+        _ = upd_min(&mut s.min_ask_l5_e8, &mut s.flags, BIT_HAS_ASK_L5, ask_l5);
         s.ticks_1m = s.ticks_1m.saturating_add(1);
         (self.last_mids_e8[si], self.last_spread_bps[si]) = (mid, sp);
     }
@@ -283,6 +299,10 @@ impl MarketBar1mTracker {
                 ),
                 min_bid_l1_e8,
                 min_ask_l1_e8,
+                min_bid_l5_e8: (slot.ticks_1m > 0 && (slot.flags & BIT_HAS_BID_L5) != 0)
+                    .then_some(slot.min_bid_l5_e8),
+                min_ask_l5_e8: (slot.ticks_1m > 0 && (slot.flags & BIT_HAS_ASK_L5) != 0)
+                    .then_some(slot.min_ask_l5_e8),
                 buy_vol_1m_e8: slot.buy_vol_1m_e8,
                 sell_vol_1m_e8: slot.sell_vol_1m_e8,
                 max_hawkes_rho_1m: slot.max_hawkes_rho_1m,

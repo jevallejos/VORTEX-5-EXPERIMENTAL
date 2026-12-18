@@ -1,20 +1,16 @@
-"""Pure offline HTML5 <canvas> chart engine for V4.2 OHLC, FIFO capacity, and $100->$150 curves."""
+"""Pure offline HTML5 <canvas> chart engine for V5 Sprint #01 OHLC, FIFO capacity, and $100->$150 curves."""
 
 from __future__ import annotations
 
 CHARTS_JS: str = r"""
 const ARM_COLORS = {
-  M1Ref: "#38bdf8",
-  M1CycleV1: "#f59e0b",
-  M1CycleV2: "#10b981",
-  M1FortressV3: "#eab308",
-  M3Ref: "#94a3b8",
-  M3CycleV1: "#60a5fa",
-  M3CycleV2: "#22d3ee",
-  M4Ref: "#a78bfa",
-  M4CycleV1: "#f472b6",
-  M4CycleV2: "#2dd4bf",
-  M4FortressV3: "#fb7185",
+  EXP_00_CTRL: "#94a3b8",
+  EXP_01_SLOTS_12: "#38bdf8",
+  EXP_02_E6_CAP4: "#f59e0b",
+  EXP_03_FIFOCAP_1K: "#10b981",
+  EXP_04_CPE_1HZ: "#eab308",
+  EXP_05_DIR_DRIFT: "#a78bfa",
+  EXP_06_HEAT_HALFCLIP: "#f472b6",
 };
 function prepCanvas(canvas) {
   if (!canvas) return null;
@@ -318,9 +314,9 @@ function drawGoalSeriesChart(canvas, goalData) {
       : [{ ts: 0, utc: "actual", v: Number(a.current_e_mtm_usd ?? startUsd) }];
     for (const p of pts) { yMin = Math.min(yMin, p.v); yMax = Math.max(yMax, p.v); }
     maxPts = Math.max(maxPts, pts.length);
-    return { arm: a.arm, short: a.short || a.arm.slice(0, 2), pts, cur: Number(a.current_e_mtm_usd ?? startUsd) };
+    return { arm: a.arm, short: a.short || a.arm.slice(0, 5), pts, cur: Number(a.current_e_mtm_usd ?? startUsd) };
   });
-  const pad = { l: 58, r: 84, t: seriesList.length > 8 ? 68 : (seriesList.length > 5 ? 50 : 32), b: 26 };
+  const pad = { l: 58, r: 84, t: seriesList.length > 5 ? 52 : 32, b: 26 };
   const pw = Math.max(100, w - pad.l - pad.r), ph = Math.max(80, h - pad.t - pad.b);
   const yOf = (v) => pad.t + (1 - (v - yMin) / Math.max(yMax - yMin, 1)) * ph;
 
@@ -342,8 +338,8 @@ function drawGoalSeriesChart(canvas, goalData) {
   drawRef(targetUsd, "#10b981", "$150 (+50.0%)");
 
   let lx = pad.l, ly = 12;
-  const colsPerRow = Math.min(5, Math.max(2, Math.ceil(seriesList.length / 2)));
-  const tagStep = Math.max(94, Math.min(132, Math.floor((w - pad.l - 12) / colsPerRow)));
+  const colsPerRow = Math.min(4, Math.max(2, Math.ceil(seriesList.length / 2)));
+  const tagStep = Math.max(110, Math.min(150, Math.floor((w - pad.l - 12) / colsPerRow)));
   seriesList.forEach((s, si) => {
     const col = ARM_COLORS[s.arm] || "#38bdf8";
     ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();

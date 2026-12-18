@@ -2,20 +2,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::cycle_flush::CycleFlushVariant;
 use crate::domain::signals::ablation_types::{
-    ArmId, EntrySignal, ExitReason, QueueAbortReason, VetoLayer,
+    ArmId, EntrySignal, ExitReason, QueueAbortReason, VetoLayer, MAX_TOTAL_SLOTS,
 };
 use crate::domain::types::Side;
 
 pub mod common_layers;
-pub mod fortress_v3_variants;
-pub mod m1_anti_loss_sv;
-pub mod m1_cycle_variants;
 pub mod m2_steroids_core;
-pub mod m3_cycle_variants;
-pub mod m3_sprt_bounded;
-pub mod m4_cycle_variants;
-pub mod m4_m2_steroids_18;
+pub mod sprt_tracker;
 pub mod universes;
+pub mod v5_s01_variants;
 
 /// O(1) bitmask over operable universe indices (`sym_idx < 64`).
 /// Defaults to `ALL_12` for V1.2 parity while supporting up to 64 pairs (e.g. M4 18 pairs).
@@ -160,18 +155,15 @@ pub trait ArmPolicy: Send + Sync {
 
     fn evaluate_active_exit(
         &self,
-        sprt: &mut m3_sprt_bounded::SprtTracker,
+        sprt: &mut sprt_tracker::SprtTracker,
         ret_bps: f64,
         sigma_60s_bps: f64,
         held_ns: i64,
         now_ns: i64,
     ) -> Option<ExitReason>;
 
-    fn telemetry_sl_bps(
-        &self,
-        sprt: &m3_sprt_bounded::SprtTracker,
-        sigma_60s_bps: f64,
-    ) -> Option<f64>;
+    fn telemetry_sl_bps(&self, sprt: &sprt_tracker::SprtTracker, sigma_60s_bps: f64)
+        -> Option<f64>;
 
     fn funding_indexed_tp(&self) -> bool {
         false
@@ -213,36 +205,48 @@ pub trait ArmPolicy: Send + Sync {
         self.uses_surgical_pruning_v13() && self.cycle_flush_variant().is_none()
     }
 
+    fn max_total_slots(&self) -> usize {
+        MAX_TOTAL_SLOTS
+    }
+
+    fn max_same_side_slots(&self) -> usize {
+        common_layers::V13_MAX_SAME_SIDE_SLOTS
+    }
+
+    fn max_extra6_slots(&self) -> Option<usize> {
+        None
+    }
+
+    fn fifo_cap_e8(&self) -> Option<i128> {
+        None
+    }
+
+    fn uses_cpe_combo_1hz(&self) -> bool {
+        false
+    }
+
+    fn uses_dir_drift_6h(&self) -> bool {
+        false
+    }
+
+    fn uses_heat_halfclip(&self) -> bool {
+        false
+    }
+
     fn vault_dir_name(&self) -> &'static str {
-        match self.spec().id {
-            ArmId::M1Ref => "M1_Ref",
-            ArmId::M1CycleV1 => "M1_CycleV1",
-            ArmId::M1CycleV2 => "M1_CycleV2",
-            ArmId::M1FortressV3 => "M1_FortressV3",
-            ArmId::M3Ref => "M3_Ref",
-            ArmId::M3CycleV1 => "M3_CycleV1",
-            ArmId::M3CycleV2 => "M3_CycleV2",
-            ArmId::M4Ref => "M4_Ref",
-            ArmId::M4CycleV1 => "M4_CycleV1",
-            ArmId::M4CycleV2 => "M4_CycleV2",
-            ArmId::M4FortressV3 => "M4_FortressV3",
-        }
+        self.spec().id.as_str()
     }
 }
 
-/// Registered active arms evaluated by `AblationRunner` (11 isolated arms in M1 -> M3 -> M4 order).
-pub const ACTIVE_ARMS: [&'static dyn ArmPolicy; 11] = [
-    &m1_anti_loss_sv::M1_POLICY,
-    &m1_cycle_variants::M1_V1_POLICY,
-    &m1_cycle_variants::M1_V2_POLICY,
-    &fortress_v3_variants::M1_FORTRESS_V3_POLICY,
-    &m3_sprt_bounded::M3_POLICY,
-    &m3_cycle_variants::M3_V1_POLICY,
-    &m3_cycle_variants::M3_V2_POLICY,
-    &m4_m2_steroids_18::M4_POLICY,
-    &m4_cycle_variants::M4_V1_POLICY,
-    &m4_cycle_variants::M4_V2_POLICY,
-    &fortress_v3_variants::M4_FORTRESS_V3_POLICY,
+/// Registered active arms evaluated by `AblationRunner` (7 Sprint #01 arms in canonical EXP_00..EXP_06 order).
+pub const ACTIVE_ARMS: [&'static dyn ArmPolicy; 7] = [
+    &v5_s01_variants::EXP_00_CTRL_POLICY,
+    &v5_s01_variants::EXP_01_SLOTS_12_POLICY,
+    &v5_s01_variants::EXP_02_E6_CAP4_POLICY,
+    &v5_s01_variants::EXP_03_FIFOCAP_1K_POLICY,
+    &v5_s01_variants::EXP_04_CPE_1HZ_POLICY,
+    &v5_s01_variants::EXP_05_DIR_DRIFT_POLICY,
+    &v5_s01_variants::EXP_06_HEAT_HALFCLIP_POLICY,
 ];
 
 #[must_use]
@@ -253,16 +257,12 @@ pub fn active_arm_registry() -> &'static [&'static dyn ArmPolicy] {
 #[must_use]
 pub fn policy_for(arm: ArmId) -> &'static dyn ArmPolicy {
     match arm {
-        ArmId::M1Ref => &m1_anti_loss_sv::M1_POLICY,
-        ArmId::M1CycleV1 => &m1_cycle_variants::M1_V1_POLICY,
-        ArmId::M1CycleV2 => &m1_cycle_variants::M1_V2_POLICY,
-        ArmId::M1FortressV3 => &fortress_v3_variants::M1_FORTRESS_V3_POLICY,
-        ArmId::M3Ref => &m3_sprt_bounded::M3_POLICY,
-        ArmId::M3CycleV1 => &m3_cycle_variants::M3_V1_POLICY,
-        ArmId::M3CycleV2 => &m3_cycle_variants::M3_V2_POLICY,
-        ArmId::M4Ref => &m4_m2_steroids_18::M4_POLICY,
-        ArmId::M4CycleV1 => &m4_cycle_variants::M4_V1_POLICY,
-        ArmId::M4CycleV2 => &m4_cycle_variants::M4_V2_POLICY,
-        ArmId::M4FortressV3 => &fortress_v3_variants::M4_FORTRESS_V3_POLICY,
+        ArmId::Exp00Ctrl => &v5_s01_variants::EXP_00_CTRL_POLICY,
+        ArmId::Exp01Slots12 => &v5_s01_variants::EXP_01_SLOTS_12_POLICY,
+        ArmId::Exp02E6Cap4 => &v5_s01_variants::EXP_02_E6_CAP4_POLICY,
+        ArmId::Exp03Fifocap1k => &v5_s01_variants::EXP_03_FIFOCAP_1K_POLICY,
+        ArmId::Exp04Cpe1hz => &v5_s01_variants::EXP_04_CPE_1HZ_POLICY,
+        ArmId::Exp05DirDrift => &v5_s01_variants::EXP_05_DIR_DRIFT_POLICY,
+        ArmId::Exp06HeatHalfclip => &v5_s01_variants::EXP_06_HEAT_HALFCLIP_POLICY,
     }
 }

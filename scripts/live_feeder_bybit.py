@@ -2,9 +2,10 @@
 """Pure-stdlib read-only live market data feeder (Bybit Linear + Binance Futures).
 
 Emits deterministic UTF-8 LF NDJSON events on stdout:
-  1. Spec (24 V4 symbols by default or 13 V1.2 symbols from Bybit REST instruments-info, flushed first)
-  2. BookL2, Trade, FundingTick (Bybit Linear WS v5)
+  1. Spec (19 M4/V5 symbols by default, 24 v4/v13 or 13 v12 symbols from Bybit REST instruments-info, flushed first)
+  2. BookL2 (with top-5 L1-L5 notional sums), Trade, FundingTick (Bybit Linear WS v5)
   3. OracleBbo, OracleTrade (Binance Futures WS)
+  4. feeder_status (STARTUP, HEALTH, RSS_15M, RECONNECT, SHUTDOWN with feeder_rss_kib)
 
 Zero third-party imports. Zero API keys. Strictly read-only public market data.
 """
@@ -21,6 +22,10 @@ import json
 import math
 import os
 import re
+try:
+    import resource as _resource
+except ImportError:
+    _resource = None
 import signal
 import socket
 import ssl
@@ -87,12 +92,21 @@ V13_OPERABLE_SYMBOLS: tuple[str, ...] = (
     "ZETAUSDT",
 )
 V13_SYMBOLS: tuple[str, ...] = (ORACLE_SYMBOL,) + V13_OPERABLE_SYMBOLS
-ALL_SYMBOLS: tuple[str, ...] = V13_SYMBOLS
+M4_OPERABLE_SYMBOLS: tuple[str, ...] = STANDARD_12_SYMBOLS + (
+    "EDENUSDT",
+    "ENAUSDT",
+    "STRKUSDT",
+    "1000PEPEUSDT",
+    "AAVEUSDT",
+    "ALGOUSDT",
+)
+M4_SYMBOLS: tuple[str, ...] = (ORACLE_SYMBOL,) + M4_OPERABLE_SYMBOLS
+ALL_SYMBOLS: tuple[str, ...] = M4_SYMBOLS
 SYMBOL_SET: frozenset[str] = frozenset(ALL_SYMBOLS)
 
 E8_SCALE = Decimal("100000000")
 DEFAULT_MIN_NOTIONAL_E8 = 5 * 100_000_000
-USER_AGENT = "VORTEX-ALFA-4/4.0-LiveFeeder"
+USER_AGENT = "VORTEX-5-EXPERIMENTAL/5.0-LiveFeeder"
 
 BYBIT_REST_URL = "https://api.bybit.com/v5/market/instruments-info"
 BYBIT_WS_URL = "wss://stream.bybit.com/v5/public/linear"
@@ -108,11 +122,12 @@ BYBIT_SUBSCRIBE_CHUNK_SIZE = 10
 BYBIT_SUB_BATCH_SIZE = BYBIT_SUBSCRIBE_CHUNK_SIZE
 BYBIT_SUBSCRIBE_DELAY_S = 0.05
 FUNDING_THROTTLE_NS = 1_000_000_000
+RSS_STATUS_INTERVAL_S = 900.0
 _SYMBOL_RE = re.compile(r"^[A-Z0-9]+$")
 
 
 def resolve_symbols(
-    universe: str = "v4",
+    universe: str = "m4",
     symbols_csv: str | None = None,
 ) -> tuple[str, ...]:
     """Resolve active symbols from custom CSV or universe preset, ensuring BTCUSDT oracle."""
@@ -131,12 +146,14 @@ def resolve_symbols(
         if ORACLE_SYMBOL not in seen:
             deduped.insert(0, ORACLE_SYMBOL)
         return tuple(deduped)
+    if universe in ("m4", "v5"):
+        return M4_SYMBOLS
     if universe in ("v4", "v13"):
         return V13_SYMBOLS
     if universe == "v12":
         return V12_SYMBOLS
     raise ValueError(
-        f"unsupported universe: {universe!r} (expected 'v4', 'v13', or 'v12')"
+        f"unsupported universe: {universe!r} (expected 'm4', 'v5', 'v4', 'v13', or 'v12')"
     )
 
 
@@ -339,6 +356,8 @@ class NdjsonStdout:
         self._stop_event = stop_event
         self.broken_pipe = False
         self._buf = sys.stdout.buffer
+        self._unflushed = 0
+        self._last_flush = time.monotonic()
 
     def emit(self, obj: dict[str, object], flush: bool = True) -> bool:
         if self.broken_pipe:
@@ -348,8 +367,12 @@ class NdjsonStdout:
         ).encode("utf-8")
         try:
             self._buf.write(line)
-            if flush:
+            self._unflushed += 1
+            now = time.monotonic()
+            if flush or self._unflushed >= 16 or now - self._last_flush >= 0.02:
                 self._buf.flush()
+                self._unflushed = 0
+                self._last_flush = now
             return True
         except BrokenPipeError:
             self.broken_pipe = True
@@ -365,9 +388,31 @@ class NdjsonStdout:
             return
         try:
             self._buf.flush()
+            self._unflushed = 0
+            self._last_flush = time.monotonic()
         except (BrokenPipeError, OSError):
             self.broken_pipe = True
             self._stop_event.set()
+
+
+def read_feeder_rss_kib() -> int:
+    """Return current process resident set size in KiB (0 on Windows or errors)."""
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/self/statm", "r", encoding="ascii") as fh:
+                parts = fh.read().split()
+            if len(parts) >= 2:
+                pages = int(parts[1])
+                page_kib = max(1, os.sysconf("SC_PAGE_SIZE") // 1024)
+                return max(0, pages * page_kib)
+        except (OSError, ValueError, AttributeError):
+            pass
+    if os.name == "posix" and _resource is not None:
+        try:
+            return max(0, int(_resource.getrusage(_resource.RUSAGE_SELF).ru_maxrss))
+        except (OSError, ValueError, AttributeError):
+            return 0
+    return 0
 
 
 def emit_feeder_status(
@@ -384,6 +429,7 @@ def emit_feeder_status(
             "exch_ns": ts,
             "status": status,
             "detail": detail,
+            "feeder_rss_kib": read_feeder_rss_kib(),
         }
     )
 
@@ -427,6 +473,7 @@ class StdlibWebSocket:
                 self.port,
                 ssl=self.ssl_ctx,
                 server_hostname=self.host,
+                limit=1024 * 1024,
             ),
             timeout=timeout,
         )
@@ -434,10 +481,15 @@ class StdlibWebSocket:
         self.writer = writer
         sock = writer.get_extra_info("socket")
         if sock is not None:
-            try:
-                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            except OSError:
-                pass
+            for level, opt, val in (
+                (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
+                (socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024),
+                (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+            ):
+                try:
+                    sock.setsockopt(level, opt, val)
+                except OSError:
+                    pass
 
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         expected_accept = base64.b64encode(
@@ -758,6 +810,8 @@ def handle_bybit_orderbook(
     if top is None:
         return
     top_bids, top_asks = top
+    bid_l5_e8 = sum((p * q) // 100_000_000 for p, q in top_bids)
+    ask_l5_e8 = sum((p * q) // 100_000_000 for p, q in top_asks)
     exch_ns = ms_to_ns(msg.get("cts") or msg.get("ts"), recv_ns)
     ok = out.emit(
         {
@@ -767,6 +821,8 @@ def handle_bybit_orderbook(
             "symbol": sym,
             "bids": top_bids,
             "asks": top_asks,
+            "bid_l5_e8": bid_l5_e8,
+            "ask_l5_e8": ask_l5_e8,
         }
     )
     if ok:
@@ -1014,7 +1070,8 @@ def handle_binance_bbo(
             "ask_e8": ask_e8,
             "bid_qty_e8": bid_qty_e8,
             "ask_qty_e8": ask_qty_e8,
-        }
+        },
+        flush=False,
     ):
         health.binance_bbo += 1
 
@@ -1329,6 +1386,23 @@ async def run_health_logger(
             emit_feeder_status(out, "HEALTH", line)
 
 
+async def run_rss_logger(
+    stop_event: asyncio.Event,
+    health: FeederHealth,
+    out: NdjsonStdout,
+    emit_status: bool,
+    interval_s: float = RSS_STATUS_INTERVAL_S,
+) -> None:
+    if not emit_status or interval_s <= 0.0:
+        return
+    while not stop_event.is_set():
+        if await wait_stop_or_backoff(stop_event, interval_s):
+            break
+        if out.broken_pipe:
+            break
+        emit_feeder_status(out, "RSS_15M", health.format_line())
+
+
 async def run_deadline(stop_event: asyncio.Event, max_secs: float) -> None:
     if max_secs <= 0.0:
         return
@@ -1338,7 +1412,7 @@ async def run_deadline(stop_event: asyncio.Event, max_secs: float) -> None:
 
 async def async_main(args: argparse.Namespace) -> int:
     active_symbols = resolve_symbols(
-        getattr(args, "universe", "v4"),
+        getattr(args, "universe", "m4"),
         getattr(args, "symbols", ""),
     )
     active_set = frozenset(active_symbols)
@@ -1359,6 +1433,16 @@ async def async_main(args: argparse.Namespace) -> int:
     if out.broken_pipe:
         return 0
 
+    emit_status = not getattr(args, "no_feeder_status", False)
+    if emit_status:
+        emit_feeder_status(
+            out,
+            "STARTUP",
+            f"specs={health.specs} symbols={len(active_symbols)}",
+        )
+        if out.broken_pipe:
+            return 0
+
     loop = asyncio.get_running_loop()
 
     def _on_sig(_signum: int, _frame: object) -> None:
@@ -1372,7 +1456,6 @@ async def async_main(args: argparse.Namespace) -> int:
             except (ValueError, OSError):
                 pass
 
-    emit_status = not getattr(args, "no_feeder_status", False)
     ssl_ctx = ssl.create_default_context()
     tasks = [
         asyncio.create_task(
@@ -1424,6 +1507,12 @@ async def async_main(args: argparse.Namespace) -> int:
             )
         ),
     ]
+    if emit_status:
+        tasks.append(
+            asyncio.create_task(
+                run_rss_logger(stop_event, health, out, emit_status)
+            )
+        )
     if args.max_secs > 0.0:
         tasks.append(
             asyncio.create_task(run_deadline(stop_event, args.max_secs))
@@ -1436,6 +1525,8 @@ async def async_main(args: argparse.Namespace) -> int:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if emit_status and not out.broken_pipe:
+            emit_feeder_status(out, "SHUTDOWN", health.format_line())
         print(health.format_line(), file=sys.stderr, flush=True)
 
     return 0
@@ -1464,9 +1555,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--universe",
-        choices=("v4", "v13", "v12"),
-        default="v4",
-        help="Preset symbol universe to stream (default: v4 = 24 symbols; 'v13' aliases v4).",
+        choices=("m4", "v5", "v4", "v13", "v12"),
+        default="m4",
+        help="Preset symbol universe to stream (default: m4 = 19 symbols; 'v5' aliases m4).",
     )
     parser.add_argument(
         "--symbols",
@@ -1483,6 +1574,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:
         return asyncio.run(async_main(args))
     except KeyboardInterrupt:

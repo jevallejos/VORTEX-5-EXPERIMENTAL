@@ -47,6 +47,8 @@ pub struct FillReport {
     pub fill_recv_ns: i64,
     pub fill_exch_ns: i64,
     pub intent: OrderIntent,
+    #[serde(default)]
+    pub queue_wait_ms: u32,
 }
 /// Wire action (`TakerClose.side`: `Short` closes `Long` at bid, `Long` closes `Short` at ask).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +86,7 @@ pub struct SymbolBookSnapshot {
     pub bids: Vec<[i64; 2]>,
     pub asks: Vec<[i64; 2]>,
 }
+use OrderIntent::{Entry, Exit};
 use WireAction::{Amend, Cancel, Place, TakerClose};
 type Fills = Vec<FillReport>;
 fn b_cross(b: &SymbolBookSnapshot, s: Side, px: i64) -> bool {
@@ -96,9 +99,9 @@ fn depths(b: &SymbolBookSnapshot, s: Side, px: i64) -> (i64, Option<i64>) {
         Side::Short => (b.ask_e8, b.ask_qty_e8.max(0), &b.asks, Ordering::Less),
     };
     let mut s128 = 0i128;
-    lvls.iter()
-        .filter(|x| x[0] == px || x[0].cmp(&px) == ord)
-        .for_each(|x| s128 += i128::from(x[1].max(0)));
+    for x in lvls {
+        s128 += i128::from(x[1].max(0)) * i128::from(x[0] == px || x[0].cmp(&px) == ord);
+    }
     let ahead = [s128.min(i128::from(i64::MAX)) as i64, bq][usize::from(lvls.is_empty())];
     match px.cmp(&bbo) {
         c if c == ord => (0, Some(0)),
@@ -106,7 +109,8 @@ fn depths(b: &SymbolBookSnapshot, s: Side, px: i64) -> (i64, Option<i64>) {
         _ => (ahead, lvls.iter().find(|x| x[0] == px).map(|x| x[1].max(0))),
     }
 }
-fn f_rep(a: (u64, String, Side, i64, i64), b: (bool, i64, i64, OrderIntent)) -> FillReport {
+fn f_rep(a: (u64, String, Side, i64, i64), b: (bool, i64, i64, OrderIntent, i64)) -> FillReport {
+    let w = (b.1.saturating_sub(b.4).max(0) / 1_000_000).min(i64::from(u32::MAX)) as u32;
     FillReport {
         order_id: a.0,
         symbol: a.1,
@@ -117,6 +121,7 @@ fn f_rep(a: (u64, String, Side, i64, i64), b: (bool, i64, i64, OrderIntent)) -> 
         fill_recv_ns: b.1,
         fill_exch_ns: b.2,
         intent: b.3,
+        queue_wait_ms: w * u32::from(!b.0),
     }
 }
 macro_rules! fifo_api {
@@ -146,13 +151,12 @@ impl FifoDualClockEngine {
     pub fn submit(&mut self, action: WireAction, r_ns: i64, e_ns: i64) -> u64 {
         let seq = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
-        let cmd = InFlightCmd {
+        self.in_flight.push_back(InFlightCmd {
             seq,
             release_recv_ns: r_ns.saturating_add(self.rtt_ns),
             release_exch_ns: e_ns.saturating_add(self.rtt_ns),
             action,
-        };
-        self.in_flight.push_back(cmd);
+        });
         seq
     }
     pub fn on_book(&mut self, s: &str, r: i64, e: i64, b: &[[i64; 2]], a: &[[i64; 2]]) -> Fills {
@@ -181,12 +185,9 @@ impl FifoDualClockEngine {
             return fills;
         }
         self.resting.retain(|&oid, o| {
-            if o.symbol != s || rem <= 0 {
-                return true;
-            }
             let cross = (o.side == Side::Long && px < o.price_e8)
                 || (o.side == Side::Short && px > o.price_e8);
-            if !cross && !(px == o.price_e8 && o.side != sd) {
+            if o.symbol != s || rem <= 0 || (!cross && !(px == o.price_e8 && o.side != sd)) {
                 return true;
             }
             let c = [o.q_ahead_e8.min(rem), o.q_ahead_e8][usize::from(cross)];
@@ -194,10 +195,9 @@ impl FifoDualClockEngine {
             rem -= c * i64::from(!cross);
             let fq = o.rem_qty_e8.min(rem);
             if fq > 0 {
-                o.rem_qty_e8 -= fq;
-                rem -= fq;
+                (o.rem_qty_e8, rem) = (o.rem_qty_e8 - fq, rem - fq);
                 let a = (oid, o.symbol.clone(), o.side, o.price_e8, fq);
-                fills.push(f_rep(a, (false, r, e, o.intent)));
+                fills.push(f_rep(a, (false, r, e, o.intent, o.placed_ns)));
             }
             o.rem_qty_e8 > 0
         });
@@ -255,12 +255,12 @@ impl FifoDualClockEngine {
             } if q > 0 => {
                 let Some(b) = self.books.get(&s) else { return };
                 let px = [b.bid_e8, b.ask_e8][usize::from(sd == Side::Long)];
-                let intent = OrderIntent::Exit {
+                let it = Exit {
                     reason: rs,
                     tranche_idx: t,
                 };
                 if px > 0 {
-                    fills.push(f_rep((cmd.seq, s, sd, px, q), (true, r_ns, e_ns, intent)));
+                    fills.push(f_rep((cmd.seq, s, sd, px, q), (true, r_ns, e_ns, it, 0)));
                 }
             }
             _ => {}
@@ -305,39 +305,38 @@ impl FifoDualClockEngine {
     fn has_act(&self, sym: &str, ent: bool) -> bool {
         self.resting
             .values()
-            .any(|o| o.symbol == sym && (o.intent == OrderIntent::Entry) == ent)
+            .any(|o| o.symbol == sym && (o.intent == Entry) == ent)
             || self.in_flight.iter().any(|c| match &c.action {
-                Place(r) => r.symbol == sym && (r.intent == OrderIntent::Entry) == ent,
+                Place(r) => r.symbol == sym && (r.intent == Entry) == ent,
                 TakerClose { symbol, .. } => !ent && symbol == sym,
                 _ => false,
             })
     }
-    fn cancel_int(&mut self, s: &str, ent: bool, include_in_flight: bool, r: i64, e: i64) -> usize {
-        let has_c = |id| {
-            self.in_flight
-                .iter()
-                .any(|c| matches!(c.action, Cancel { order_id } if order_id == id))
-        };
-        let mut ids: Vec<u64> = self
-            .resting
-            .iter()
-            .filter(|(&id, o)| {
-                o.symbol == s && (o.intent == OrderIntent::Entry) == ent && !has_c(id)
-            })
-            .map(|(&id, _)| id)
-            .collect();
-        if include_in_flight {
-            for c in &self.in_flight {
-                if let Place(req) = &c.action {
-                    if req.symbol == s && (req.intent == OrderIntent::Entry) == ent && !has_c(c.seq)
-                    {
-                        ids.push(c.seq);
-                    }
+    fn cancel_int(&mut self, s: &str, ent: bool, inc: bool, r: i64, e: i64) -> usize {
+        let mut ids = Vec::new();
+        for (&id, o) in &self.resting {
+            if o.symbol == s && (o.intent == Entry) == ent {
+                ids.push(id);
+            }
+        }
+        for c in self.in_flight.iter().filter(|_| inc) {
+            if let Place(q) = &c.action {
+                if q.symbol == s && (q.intent == Entry) == ent {
+                    ids.push(c.seq);
                 }
             }
         }
-        ids.iter()
-            .for_each(|&id| _ = self.submit(Cancel { order_id: id }, r, e));
-        ids.len()
+        let mut n = 0usize;
+        for id in ids {
+            let dup = self
+                .in_flight
+                .iter()
+                .any(|c| c.action == Cancel { order_id: id });
+            if !dup {
+                self.submit(Cancel { order_id: id }, r, e);
+                n += 1;
+            }
+        }
+        n
     }
 }

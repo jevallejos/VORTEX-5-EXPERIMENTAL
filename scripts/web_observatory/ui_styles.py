@@ -1,4 +1,4 @@
-"""CSS design tokens and layout styles for the V4.2 5-tab Cycle-Flush & Fortress V3 and legacy UIs."""
+"""CSS design tokens and layout styles for the V5 Sprint #01 5-tab and legacy UIs."""
 
 from __future__ import annotations
 
@@ -87,8 +87,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .time-tick-end .time-tick-lbl { transform: translateX(-100%); }
 @media (max-width: 720px) {
-  .time-tick-49 .time-tick-lbl { transform: translateX(-75%); }
-  .time-tick-56 .time-tick-lbl { transform: translateX(-25%); }
+  .time-tick-56 .time-tick-lbl { transform: translateX(-70%); }
+  .time-tick-72 .time-tick-lbl { transform: translateX(-30%); }
 }
 .tablist {
   display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 4px; border-bottom: 1px solid var(--bd2);
@@ -146,42 +146,6 @@ tbody tr.row-sel { background: rgba(56, 189, 248, 0.14); }
 tbody tr.row-sel th[scope="row"] { background: #12283f; }
 tbody tr.row-danger { background: rgba(239, 68, 68, 0.14); }
 tbody tr.row-zombie { background: rgba(245, 158, 11, 0.08); }
-.hm-table th.hm-th { text-align: left; padding: 8px 10px; }
-.hm-th-cap { color: var(--acc); font-weight: 700; }
-.hm-table tbody th.hm-row-hd {
-  min-width: 158px; vertical-align: middle; background: #0a1222;
-  border-right: 1px solid rgba(148, 163, 184, 0.22); padding: 8px 10px; white-space: nowrap;
-}
-.hm-arm-top { display: flex; align-items: baseline; gap: 4px; margin-bottom: 4px; }
-.hm-arm-code { font-size: 12.5px; font-weight: 700; color: #f8fafc; }
-.hm-arm-canon { font-size: 10.5px; font-weight: 500; color: var(--mut); }
-.hm-arm-tags { display: flex; flex-wrap: wrap; gap: 4px; }
-.hm-table tbody tr.hm-fam-sep > th,
-.hm-table tbody tr.hm-fam-sep > td { border-top: 2px solid rgba(56, 189, 248, 0.42); }
-.hm-table tbody td.hm-cell {
-  min-width: 195px; padding: 7px 9px; text-align: left; vertical-align: top; white-space: normal;
-  cursor: pointer; border-left: 1px solid rgba(148, 163, 184, 0.14); border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-  transition: box-shadow 0.15s ease, filter 0.15s ease;
-}
-.hm-table tbody td.hm-cell:hover { box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.65); filter: brightness(1.08); }
-.hm-table tbody td.hm-cell.hm-active { box-shadow: inset 0 0 0 2px #38bdf8, 0 0 12px rgba(56, 189, 248, 0.22); position: relative; z-index: 2; }
-.hm-table tbody td.hm-cell.hm-has-liq { border-left: 3px solid rgba(248, 113, 113, 0.85); }
-.hm-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 5px; padding-bottom: 4px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); }
-.hm-eq { font-size: 13.5px; font-weight: 700; color: #f8fafc; font-variant-numeric: tabular-nums; }
-.hm-ret { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.hm-ret-pos { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.35); }
-.hm-ret-neg { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.4); }
-.hm-ret-flat { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.25); }
-.hm-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; margin-bottom: 5px; font-size: 10.5px; font-variant-numeric: tabular-nums; }
-.hm-item { display: flex; justify-content: space-between; align-items: baseline; gap: 3px; min-width: 0; }
-.hm-k { color: var(--mut); font-size: 9.5px; white-space: nowrap; }
-.hm-v { font-weight: 600; color: var(--txt); text-align: right; white-space: nowrap; }
-.hm-v-stack { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 1px; }
-.hm-vl { font-size: 9px; font-weight: 600; color: #7dd3fc; background: rgba(14, 165, 233, 0.14); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
-.hm-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 3px 6px; padding-top: 4px; border-top: 1px dashed rgba(148, 163, 184, 0.14); font-size: 10px; color: var(--mut); font-variant-numeric: tabular-nums; }
-.hm-liq-bad { color: #fecaca; background: rgba(239, 68, 68, 0.25); border: 1px solid rgba(248, 113, 113, 0.5); border-radius: 4px; padding: 0 4px; font-weight: 700; }
-.hm-debt { color: #fca5a5; font-weight: 700; }
-.hm-cyc-st { font-weight: 600; }
 .chart-box { background: #060b16; border: 1px solid var(--bd); border-radius: 8px; padding: 6px; margin-bottom: 10px; }
 canvas.chart { display: block; width: 100%; height: 340px; touch-action: pan-y; }
 canvas.chart.sm { height: 260px; }
